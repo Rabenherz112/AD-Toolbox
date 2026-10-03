@@ -35,7 +35,8 @@
 
         $out = repadmin /syncall $dc /AdeP 2>&1
         $text = ($out | Out-String)
-        $bad  = ($text -match 'error|failed|fehler|0x[0-9a-fA-F]')
+        $probe = $text -replace '(?i)no errors?', ''
+        $bad   = ($probe -match '(?i)error|failed|fehler|0x[0-9a-fA-F]+')
 
         if ($bad) {
             $kb = Get-ADTKnowledge -Message $text
