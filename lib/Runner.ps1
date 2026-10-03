@@ -68,6 +68,127 @@ function Invoke-ADTRemote {
     return $out
 }
 
+function Get-ADTRemoteFailure {
+    <#
+        .SYNOPSIS
+        Interpret ONE failed Invoke-ADTRemote row into a cause and a fix
+
+        .DESCRIPTION
+        A probe that did not run is not evidence that the host is down. Refused credentials, a
+        missing SPN, a stopped WinRM service and a name that never resolved all arrive here, and
+        each sends you somewhere different. Callers supply their own Impact (only the module knows
+        what went unchecked) and take RootCause/Fix from here, so no module has to guess
+
+        Returns Category / Message / RootCause / Fix / Action / Evidence / Reference, plus
+        Remediation (a hashtable ready for New-ADTFinding -Remediation)
+    #>
+    [CmdletBinding()]
+    param(
+        $Row,
+        [string]$ComputerName
+    )
+
+    if (-not $ComputerName -and $Row) { $ComputerName = [string]$Row.ComputerName }
+    if (-not $ComputerName) { $ComputerName = 'the target' }
+    $msg = if ($Row -and $Row.Error) { ([string]$Row.Error -replace '\s+', ' ').Trim() } else { '' }
+
+    $build = {
+        param($Category, $Failure, $RootCause, $Fix, $Action, $Url)
+        $evidence = @("Target:  $ComputerName (PowerShell remoting)", "Failure: $Failure")
+        if ($msg) { $evidence += "Error:   $msg" }
+        [pscustomobject]@{
+            Category    = $Category
+            Message     = $(if ($msg) { $msg } else { $null })
+            RootCause   = $RootCause
+            Fix         = $Fix
+            Action      = $Action
+            Evidence    = $evidence
+            Reference   = $Url
+            Remediation = @{ Text = $Fix; ActionId = $Action; Reference = $Url }
+        }
+    }
+
+    # Invoke-ADTRemote always emits a row per target, so a missing row is an engine bug, not a host fault
+    if (-not $msg) {
+        return (& $build 'NoResult' 'no result and no error was returned' `
+            "The probe produced no result for $ComputerName and reported no error, so the check did not run there. This is a toolkit fault rather than a fault on the DC." `
+            "Re-run this check against $ComputerName. If it keeps returning nothing, run AD-Toolbox on that host directly." `
+            $null $null)
+    }
+
+    $kb = Get-ADTKnowledge -Message $msg -Target $ComputerName
+    if ($kb.Known) {
+        return (& $build $kb.Code $kb.Title `
+            "The check runs its probe on $ComputerName over PowerShell remoting and did not run there. $($kb.RootCause)" `
+            $kb.Fix $kb.Action $kb.Url)
+    }
+
+    # Unknown signature: quote the remoting error verbatim rather than inventing a cause for it
+    & $build 'Unknown' 'unrecognised remoting error' `
+        "The check runs its probe on $ComputerName over PowerShell remoting and did not run there. The remoting layer reported: $msg" `
+        "Reproduce it step by step to see which stage fails - WinRM itself, then a session - or run AD-Toolbox on that host directly." `
+        $null $null
+}
+
+function Get-ADTProbeFailure {
+    <#
+        .SYNOPSIS
+        Interpret an error the probe reported from ON the target, after remoting succeeded
+
+        .DESCRIPTION
+        The WinRM signatures in the knowledge base do not apply here: the session was open and a
+        command on the target failed. The usual causes are a management module that was never
+        installed (a role can be added without its tools) or the service it talks to not running
+
+        Returns Category / RootCause / Fix / Evidence / Remediation
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Message,
+        [Parameter(Mandatory)][string]$ComputerName,
+        # The command the probe ran on the target
+        [Parameter(Mandatory)][string]$Command,
+        # Windows feature that provides the command's module, e.g. RSAT-DNS-Server
+        [string]$Feature,
+        # The service the command queries, and the status the probe saw ($null = not installed)
+        [string]$ServiceName,
+        [string]$ServiceStatus,
+        # The probe found the module is not installed. Prefer this over the message match below,
+        # which only recognises English error text
+        [switch]$ModuleMissing
+    )
+
+    $msg      = ($Message -replace '\s+', ' ').Trim()
+    $evidence = @("Target:  $ComputerName", "Command: $Command")
+    if ($ServiceName)   { $evidence += "Service: $ServiceName is $(if ($ServiceStatus) { $ServiceStatus } else { 'not installed' })" }
+    if ($ModuleMissing) { $evidence += "Module:  not installed$(if ($Feature) { " ($Feature)" })" }
+    $evidence += "Error:   $msg"
+
+    if ($ModuleMissing -or $msg -match 'no valid module file|module .{0,80}was not loaded|is not recognized as (the )?name of a cmdlet') {
+        $category  = 'MissingModule'
+        $rootCause = "$Command is not available on $ComputerName because the PowerShell module that provides it is not installed$(if ($Feature) { " (Windows feature $Feature)" }). A server role can be installed without its management tools, so this does not by itself mean the role is missing."
+        $fix       = "Install the management tools on $ComputerName$(if ($Feature) { " ($Feature)" }), then re-run."
+    }
+    elseif ($ServiceName -and $ServiceStatus -and $ServiceStatus -ne 'Running') {
+        $category  = 'ServiceNotRunning'
+        $rootCause = "The $ServiceName service on $ComputerName is $ServiceStatus, so $Command had nothing to query."
+        $fix       = "Check the System event log on $ComputerName for why $ServiceName stopped, start it, then re-run."
+    }
+    else {
+        $category  = 'Failed'
+        $rootCause = "$Command ran on $ComputerName over an open remoting session and failed there: $msg"
+        $fix       = "Run the command on $ComputerName to see the full error, and check the event log of the service it queries."
+    }
+
+    [pscustomobject]@{
+        Category    = $category
+        RootCause   = $rootCause
+        Fix         = $fix
+        Evidence    = $evidence
+        Remediation = @{ Text = $fix }
+    }
+}
+
 function Invoke-ADTParallel {
     [CmdletBinding()]
     param(
