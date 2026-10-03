@@ -57,7 +57,7 @@ Get-ChildItem -Path (Join-Path $root 'lib') -Filter '*.ps1' -File | ForEach-Obje
 
 # Load config
 $config = $null
-$cfgPath = Join-Path $root 'config\settings.json'
+$cfgPath = Join-Path $root 'config\config.json'
 try { if (Test-Path $cfgPath) { $config = Get-Content $cfgPath -Raw | ConvertFrom-Json } } catch { }
 if (-not $config) { $config = [pscustomobject]@{} }
 
@@ -107,7 +107,7 @@ if (-not $ctx.Domain) {
         Write-ADTLog -Level Error -Message 'This device is not joined to an AD domain. Run AD-Toolbox on a domain controller, or on a domain-joined admin workstation with RSAT installed.'
     } else {
         Write-ADTLog -Level Error -Message "This device is domain-joined but a DC/AD context could not be reached$(if ($ctx.DiscoveryError) { ": $($ctx.DiscoveryError)" } else { '.' })"
-        Write-ADTLog -Level Error -Message 'Check connectivity/DNS to a domain controller, or pass -Server/-Domain (and -Credential if needed).'
+        Write-ADTLog -Level Error -Message 'Check connectivity/DNS to a domain controller, or pass -Server/-Domain. If access is denied, run AD-Toolbox as a different user that has rights in the domain.'
     }
     exit 3
 }
