@@ -19,7 +19,6 @@
     Synopsis          = 'Re-register a DCs host and locator records (Register-DnsClient + nltest /dsregdns)'
     RiskLevel         = 'LowImpact'
     RequiresElevation = $true
-    Tags              = @('dns','locator','remediation')
 
     Run = {
         param($Context, $Target)
@@ -100,12 +99,13 @@
 
             # Remoting failed. nltest can still reach the DC's Netlogon service directly, which covers the locator records, but not the host A record, so say so
             $remoteError = if ($row) { [string]$row.Error } else { 'No result row was produced for this DC.' }
+            $remoteFail  = Get-ADTRemoteFailure -Row $row -ComputerName ([string]$t)
             if (-not (Get-Command nltest -ErrorAction SilentlyContinue)) {
                 $findings += New-ADTFinding -Severity High -Area DNS -Target $t `
                     -Title "Could not re-register DNS records on $t" -Evidence $remoteError `
-                    -RootCause 'PowerShell remoting to this DC failed and nltest is not available on this host, so neither route to the DC was usable.' `
+                    -RootCause ("Neither route to the DC was usable: nltest is not available on this host, and $($remoteFail.RootCause)") `
                     -Impact 'This DC still has not re-registered its records.' `
-                    -Remediation "Run 'ipconfig /registerdns' and 'nltest /dsregdns' on $t directly, or install RSAT here and re-run."
+                    -Remediation "Run 'ipconfig /registerdns' and 'nltest /dsregdns' on $t directly, or install RSAT here and re-run. To fix remoting instead: $($remoteFail.Fix)"
                 continue
             }
 
