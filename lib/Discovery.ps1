@@ -90,7 +90,6 @@ function ConvertTo-ADTRegistryEntry {
         IncludeInFullTest = $(if ($Meta.Contains('IncludeInFullTest')) { [bool]$Meta['IncludeInFullTest'] } else { $Meta['Kind'] -eq 'Diagnostic' })
         Requires          = @($Meta['Requires'])
         RequiresElevation = [bool]$Meta['RequiresElevation']
-        Tags              = @($Meta['Tags'])
         Run               = $Meta['Run']
         SourcePath        = $File.FullName
         SourceFolder      = $RootFolder

@@ -15,7 +15,6 @@
     RiskLevel         = 'LowImpact'
     RequiresElevation = $true
     Requires          = @('repadmin')
-    Tags              = @('replication','remediation')
 
     Run = {
         param($Context, $Target)

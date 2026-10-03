@@ -20,7 +20,6 @@
     RiskLevel         = 'Disruptive'
     RequiresElevation = $true
     Requires          = @('DnsServer')
-    Tags              = @('dns','scavenging','remediation')
 
     Run = {
         param($Context, $Target)
