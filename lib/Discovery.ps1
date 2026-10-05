@@ -88,7 +88,7 @@ function ConvertTo-ADTRegistryEntry {
         RiskLevel         = $risk
         Writes            = [bool]$Meta['Writes']
         IncludeInFullTest = $(if ($Meta.Contains('IncludeInFullTest')) { [bool]$Meta['IncludeInFullTest'] } else { $Meta['Kind'] -eq 'Diagnostic' })
-        Requires          = @($Meta['Requires'])
+        Requires          = [string[]]@(if ($Meta.Contains('Requires') -and $null -ne $Meta['Requires']) { $Meta['Requires'] | Where-Object { $_ } })
         RequiresElevation = [bool]$Meta['RequiresElevation']
         Run               = $Meta['Run']
         SourcePath        = $File.FullName
