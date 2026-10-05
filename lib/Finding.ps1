@@ -54,7 +54,7 @@ function New-ADTFinding {
         [string]$RootCause,
         # What breaks because of this
         [string]$Impact,
-        # Hashtable @{Text;ActionId;Manual;Reference} or a plain string
+        # Hashtable @{Text;ActionId;Reference} or a plain string
         $Remediation,
 
         # Stable id for this finding type (defaults to a slug of the title)
@@ -70,13 +70,12 @@ function New-ADTFinding {
     # Normalize remediation to a consistent shape.
     $rem = $null
     if ($Remediation -is [string]) {
-        $rem = [pscustomobject]@{ Text = $Remediation; ActionId = $null; Manual = $null; Reference = $null }
+        $rem = [pscustomobject]@{ Text = $Remediation; ActionId = $null; Reference = $null }
     }
     elseif ($Remediation -is [hashtable] -or $Remediation -is [System.Collections.IDictionary]) {
         $rem = [pscustomobject]@{
             Text      = $Remediation['Text']
             ActionId  = $Remediation['ActionId']
-            Manual    = $Remediation['Manual']
             Reference = $Remediation['Reference']
         }
     }
