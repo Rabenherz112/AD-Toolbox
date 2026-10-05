@@ -16,7 +16,6 @@
     Synopsis          = 'Have each DC look up every conditionally forwarded zone through its target servers'
     Writes            = $false
     IncludeInFullTest = $true
-    Tags              = @('dns','forwarders','connectivity')
 
     Run = {
         param($Context)
@@ -27,7 +26,13 @@
 
         # Runs ON each DC: reads the LOCAL conditional forwarders, then queries each target for the zone it is supposed to be serving
         $probeOnDC = {
-            $report = [pscustomobject]@{ Zones = @(); Error = $null }
+            $report = [pscustomobject]@{ DnsService = $null; DnsModule = $false; Zones = @(); Error = $null }
+            # Tells "this DC is not a DNS server" apart from "its DNS server could not be read"
+            $svc = Get-Service -Name DNS -ErrorAction SilentlyContinue
+            if (-not $svc) { return $report }
+            $report.DnsService = [string]$svc.Status
+            # Checked directly: the import error that would otherwise say so is localized
+            $report.DnsModule  = [bool](Get-Module -ListAvailable -Name DnsServer)
             try {
                 if (-not (Get-Module -Name DnsServer)) { Import-Module DnsServer -ErrorAction Stop }
                 $forwarderZones = @(Get-DnsServerZone -ErrorAction Stop | Where-Object { $_.ZoneType -eq 'Forwarder' })
@@ -57,6 +62,7 @@
                         Targets      = $targetIps
                         Results      = $probeResults
                         DsIntegrated = [bool]$zone.IsDsIntegrated
+                        Scope        = [string]$zone.ReplicationScope
                     }
                 }
                 $report.Zones = $zoneReports
@@ -74,27 +80,42 @@
         $findings   = @()
         $checkedDCs = @()          # DCs whose conditional forwarders we actually read
         $zoneByName = @{}          # zone name -> list of per-DC reports, for the cross-DC view
+        $listZones  = "Get-DnsServerZone | Where-Object ZoneType -eq Forwarder | Select-Object ZoneName, IsDsIntegrated, MasterServers"
 
         foreach ($dc in $Context.DomainControllers) {
             $row = $rowByHost[$dc.HostName]
 
             # An unreachable DC is unchecked, not healthy
             if (-not $row -or -not $row.Success) {
+                $fail = Get-ADTRemoteFailure -Row $row -ComputerName $dc.HostName
                 $findings += New-ADTFinding -Severity Low -Area DNS -Target $dc.Name `
                     -Title "Conditional forwarders on $($dc.Name) could not be checked" `
-                    -Evidence $(if ($row) { [string]$row.Error } else { 'No result row was produced for this DC.' }) `
-                    -RootCause 'The check runs on the DC over PowerShell remoting, and this DC could not be reached, so its conditional forwarders were not tested at all.' `
+                    -Evidence $fail.Evidence `
+                    -RootCause $fail.RootCause `
                     -Impact 'Dead conditional forwarders on this DC are invisible to this check - treat it as unverified, not healthy.' `
-                    -Remediation 'Enable PowerShell remoting to this DC (or run the toolkit from it), then re-run.'
+                    -Remediation $fail.Remediation
                 continue
             }
 
             $dcReport = $row.Result
+            # Not a DNS server: nothing to check, and it must not count towards "missing on N DC(s)" below
+            if (-not $dcReport.DnsService) {
+                $findings += New-ADTFinding -Severity Info -Area DNS -Target $dc.Name `
+                    -Title "$($dc.Name) does not run the DNS Server role; conditional forwarders not checked" `
+                    -Evidence @("Target:  $($dc.HostName)", 'Service: DNS is not installed') `
+                    -RootCause 'There is no DNS Server service on this DC, so it has no conditional forwarders to test. That is a valid design when DNS is hosted elsewhere.' `
+                    -Remediation 'Nothing to do unless this DC is expected to serve DNS.'
+                continue
+            }
             if ($dcReport.Error) {
-                $kb = Get-ADTKnowledge -Message ([string]$dcReport.Error)
+                $probeFail = Get-ADTProbeFailure -Message ([string]$dcReport.Error) -ComputerName $dc.HostName `
+                    -Command $listZones -Feature 'RSAT-DNS-Server' -ServiceName 'DNS' -ServiceStatus $dcReport.DnsService `
+                    -ModuleMissing:(-not $dcReport.DnsModule)
                 $findings += New-ADTFinding -Severity Low -Area DNS -Target $dc.Name `
-                    -Title "Could not read conditional forwarders on $($dc.Name)" -Evidence ([string]$dcReport.Error) `
-                    -RootCause "Reading the zone list on the DC failed: $($kb.RootCause)" -Remediation $kb.Fix
+                    -Title "Could not read conditional forwarders on $($dc.Name)" -Evidence $probeFail.Evidence `
+                    -RootCause $probeFail.RootCause `
+                    -Impact 'Dead conditional forwarders on this DC are invisible to this check - treat it as unverified, not healthy.' `
+                    -Remediation $probeFail.Remediation
                 continue
             }
 
@@ -138,9 +159,16 @@
         foreach ($deadDC in ($collapsedDCs | Sort-Object)) {
             $deadZones  = @($deadZonesByDC[$deadDC] | Sort-Object)
             $everywhere = ($collapsedDCs.Count -eq $checkedDCs.Count)
+            # Every target of every zone, so the failure pattern (all timeouts, or all refusals) is visible
+            $rows = @(foreach ($zn in $deadZones) {
+                $rep = @($zoneByName[$zn] | Where-Object { $_.DC -eq $deadDC })[0].Report
+                foreach ($r in @($rep.Results)) {
+                    [pscustomobject]@{ Zone = $zn; Target = $r.IP; Result = $r.Result; ElapsedMs = $r.ElapsedMs; Detail = $r.Detail }
+                }
+            })
             $findings += New-ADTFinding -Severity $(if ($everywhere) { 'High' } else { 'Medium' }) -Area DNS -Target $deadDC `
                 -Title "$deadDC cannot resolve any of its $($deadZones.Count) conditionally forwarded zones" `
-                -Evidence ($deadZones -join ', ') `
+                -Evidence $rows `
                 -RootCause "Every conditional forwarder on $deadDC failed for its own zone. When one DC fails for all of them, the cause is that DC's path to the target servers rather than the zones themselves." `
                 -Impact $(if ($everywhere) {
                     'No DC can resolve any conditionally forwarded namespace - forwarding is broken domain-wide.'
@@ -152,13 +180,24 @@
 
         # One finding per zone, aggregated across DCs
         foreach ($zoneName in ($zoneByName.Keys | Sort-Object)) {
-            $perDC = @($zoneByName[$zoneName])
+            $perDC       = @($zoneByName[$zoneName])
+            $resultRows  = { param($entries)
+                @(foreach ($e in @($entries)) { foreach ($r in @($e.Results)) {
+                    [pscustomobject]@{ DC = $e.DC; Target = $r.IP; Result = $r.Result; ElapsedMs = $r.ElapsedMs; Detail = $r.Detail }
+                } })
+            }
 
             $noTargets = @($perDC | Where-Object { @($_.Report.Targets).Count -eq 0 })
             if ($noTargets.Count -gt 0) {
+                # Another DC that does forward this zone shows what the targets should be
+                $peer = @($perDC | Where-Object { @($_.Report.Targets).Count -gt 0 } | Select-Object -First 1)
                 $findings += New-ADTFinding -Severity Medium -Area DNS -Target $zoneName `
                     -Title "Conditional forwarder '$zoneName' has no target servers on $($noTargets.Count) DC(s)" `
-                    -Evidence ('No targets on: ' + (@($noTargets.DC) -join ', ')) `
+                    -Evidence @(
+                        "Zone:          $zoneName"
+                        "No targets on: $(@($noTargets.DC) -join ', ')"
+                        $(if ($peer.Count -gt 0) { "Targets on $($peer[0].DC): $(@($peer[0].Report.Targets) -join ', ')" })
+                    ) `
                     -RootCause 'The forwarder zone exists but lists no servers to forward to, so queries for this namespace can never be answered through it.' `
                     -Impact "Names under '$zoneName' do not resolve on those DCs." `
                     -Remediation 'Set the target DNS servers on the conditional forwarder, or delete the zone if it is obsolete.'
@@ -173,9 +212,7 @@
                         DC      = $entry.DC
                         Failed  = $failed
                         Total   = @($entry.Report.Targets).Count
-                        Summary = ($entry.DC + ': ' + (@($entry.Report.Results | ForEach-Object {
-                            "$($_.IP)=$($_.Result) ($($_.ElapsedMs) ms)$(if ($_.Result -ne 'Resolved' -and $_.Detail) { " - $($_.Detail)" })"
-                        }) -join ', '))
+                        Results = @($entry.Report.Results)
                     }
                 }
             }
@@ -192,7 +229,7 @@
                 $everywhere = ($deadOnDC.Count -eq @($perDC | Where-Object { $_.DC -notin $collapsedDCs }).Count)
                 $findings += New-ADTFinding -Severity $(if ($everywhere) { 'High' } else { 'Medium' }) -Area DNS -Target $zoneName `
                     -Title "Conditional forwarder '$zoneName' does not resolve at all from $(& $nameDCs @($deadOnDC.DC))" `
-                    -Evidence (@($deadOnDC.Summary) -join ' | ') `
+                    -Evidence (& $resultRows $deadOnDC) `
                     -RootCause "Every server '$zoneName' forwards to either did not answer, or answered without serving the zone." `
                     -Impact $(if ($everywhere) {
                         "The '$zoneName' namespace does not resolve anywhere in the domain - the forwarded zone is dead."
@@ -205,7 +242,7 @@
             if ($degradedOnDC.Count -gt 0) {
                 $findings += New-ADTFinding -Severity Low -Area DNS -Target $zoneName `
                     -Title "Conditional forwarder '$zoneName' has unreachable target(s) from $(& $nameDCs @($degradedOnDC.DC))" `
-                    -Evidence (@($degradedOnDC.Summary) -join ' | ') `
+                    -Evidence (& $resultRows $degradedOnDC) `
                     -RootCause "Some of the servers '$zoneName' forwards to did not answer, but at least one still serves the zone." `
                     -Impact "Names under '$zoneName' still resolve, but every query that hits a dead target costs a timeout first, and the redundancy is gone." `
                     -Remediation 'Remove or replace the unreachable target servers on this conditional forwarder.'
@@ -216,16 +253,29 @@
             if ($missingOn.Count -gt 0) {
                 $dsIntegrated = @($perDC | Where-Object { $_.Report.DsIntegrated })
                 if ($dsIntegrated.Count -gt 0) {
+                    $scopes = @($dsIntegrated | ForEach-Object { [string]$_.Report.Scope } | Where-Object { $_ } | Select-Object -Unique)
                     $findings += New-ADTFinding -Severity Medium -Area DNS -Target $zoneName `
                         -Title "AD-integrated conditional forwarder '$zoneName' is missing on $($missingOn.Count) DC(s)" `
-                        -Evidence ('Present on: ' + (@($perDC.DC) -join ', ') + ' | Missing on: ' + (@($missingOn) -join ', ')) `
+                        -Evidence @(
+                            "Zone:              $zoneName"
+                            "Replication scope: $(if ($scopes) { $scopes -join ', ' } else { 'unknown' })"
+                            "Present on:        $(@($perDC.DC) -join ', ')"
+                            "Missing on:        $(@($missingOn) -join ', ')"
+                        ) `
                         -RootCause 'The forwarder zone is AD-integrated, so it should replicate to every DC, but some do not have it - replication has not converged or the replication scope excludes them.' `
                         -Impact "Those DCs resolve '$zoneName' by normal recursion instead of forwarding, which may fail or reach the wrong servers." `
-                        -Remediation @{ Text='Check the zone replication scope, then let AD replication converge or force it.'; ActionId='force-replication' }
+                        -Remediation @{
+                            Text     = 'Check the zone replication scope, then let AD replication converge or force it.'
+                            ActionId = 'force-replication'
+                        }
                 } else {
                     $findings += New-ADTFinding -Severity Low -Area DNS -Target $zoneName `
                         -Title "Conditional forwarder '$zoneName' is defined locally on only $($perDC.Count) of $($checkedDCs.Count) DC(s)" `
-                        -Evidence ('Present on: ' + (@($perDC.DC) -join ', ') + ' | Not present on: ' + (@($missingOn) -join ', ')) `
+                        -Evidence @(
+                            "Zone:           $zoneName (not AD-integrated)"
+                            "Present on:     $(@($perDC.DC) -join ', ')"
+                            "Not present on: $(@($missingOn) -join ', ')"
+                        ) `
                         -RootCause 'The forwarder zone is not AD-integrated, so it exists only on the servers where it was created. Its absence elsewhere is expected rather than a replication fault.' `
                         -Impact "DCs without it resolve '$zoneName' by normal recursion, so the namespace behaves differently depending on which DC a client asks." `
                         -Remediation 'Make the conditional forwarder AD-integrated so every DC uses it, or confirm the inconsistency is deliberate.'
