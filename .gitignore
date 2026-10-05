@@ -1,3 +1,6 @@
 # Generated reports, logs, and saved runs
 output/*
 !output/.gitkeep
+
+# Local test suite
+tests/
