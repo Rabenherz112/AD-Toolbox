@@ -3,6 +3,16 @@
     Runner.ps1 - Concurrency and remote-execution helpers (PowerShell 5.1 compatible).
 #>
 
+function Test-ADTLocalHost {
+    <# Is this name the machine AD-Toolbox runs on? #>
+    param([string]$ComputerName)
+
+    $ip    = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+    $names = @([Environment]::MachineName, $ip.HostName)
+    if ($ip.DomainName) { $names += "$($ip.HostName).$($ip.DomainName)" }
+    return ($ComputerName.TrimEnd('.') -in $names)
+}
+
 function Invoke-ADTRemote {
     <#
         .SYNOPSIS
@@ -13,14 +23,19 @@ function Invoke-ADTRemote {
             ComputerName - the target as it was passed in
             Success      - did the scriptblock run and return something
             Result       - whatever the scriptblock returned (deserialized)
-            Error        - why it did not, when Success is false
+            Error        - why it did not, when Success is false (localized text)
+            ErrorCode    - the WinRM/Win32 code behind Error, or $null. The same in every language
 
         A target that refuses remoting is a ROW, not a silent omission: callers report it as an
         unchecked target rather than mistaking it for a clean result
+
+        The machine AD-Toolbox runs on is queried directly: remoting to itself fails when WinRM is off,
+        and "run AD-Toolbox on that host" has to work as the way around that
     #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string[]]$ComputerName,
+        # AllowEmpty*: callers often pass a projected HostName list that may be blank; we filter below
+        [Parameter(Mandatory)][AllowEmptyCollection()][AllowEmptyString()][string[]]$ComputerName,
         [Parameter(Mandatory)][scriptblock]$ScriptBlock,
         [object[]]$ArgumentList = @(),
         [int]$OpenTimeoutMs = 15000,
@@ -33,13 +48,24 @@ function Invoke-ADTRemote {
     $opt = New-PSSessionOption -OpenTimeout $OpenTimeoutMs -OperationTimeout $OperationTimeoutMs
     $raw = @()
     $errs = @()
-    try {
-        $raw = @(Invoke-Command -ComputerName $targets -ScriptBlock $ScriptBlock -ArgumentList $ArgumentList `
+    $remote  = @($targets | Where-Object { -not (Test-ADTLocalHost $_) })
+    $byLocal = @{}
+    $ErrorActionPreference = 'Continue'   # what a remote session starts with
+    foreach ($t in @($targets | Where-Object { $_ -notin $remote })) {
+        try {
+            $result = @(& $ScriptBlock @ArgumentList) | Select-Object -Last 1
+            $byLocal[$t] = [pscustomobject]@{ ComputerName = $t; Success = ($null -ne $result); Result = $result; Error = $(if ($null -eq $result) { 'No result was returned and no error was reported.' }); ErrorCode = $null }
+        } catch {
+            $byLocal[$t] = [pscustomobject]@{ ComputerName = $t; Success = $false; Result = $null; Error = $_.Exception.Message; ErrorCode = $null }
+        }
+    }
+    if ($remote.Count -gt 0) { try {
+        $raw = @(Invoke-Command -ComputerName $remote -ScriptBlock $ScriptBlock -ArgumentList $ArgumentList `
                     -SessionOption $opt -ErrorAction SilentlyContinue -ErrorVariable errs)
     } catch {
         # Whole-call failure (bad parameters, no WinRM client at all) - every target is unreachable
         $errs = @($_)
-    }
+    } }
 
     # Remoting connection errors carry the host in TargetObject; anything unattributed is shared
     $errByHost = @{}
@@ -48,7 +74,9 @@ function Invoke-ADTRemote {
         $h = $null
         if ($e.TargetObject -is [string]) { $h = $e.TargetObject }
         elseif ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $h = [string]$e.OriginInfo.PSComputerName }
-        if ($h) { $errByHost[$h] = $e.Exception.Message } else { $general += $e.Exception.Message }
+        $code = if ($e.Exception.PSObject.Properties['ErrorCode'] -and $e.Exception.ErrorCode) { [int]$e.Exception.ErrorCode } else { $null }
+        $info = [pscustomobject]@{ Message = $e.Exception.Message; Code = $code }
+        if ($h) { $errByHost[$h] = $info } else { $general += $info }
     }
 
     $byHost = @{}
@@ -56,13 +84,16 @@ function Invoke-ADTRemote {
 
     $out = @()
     foreach ($t in $targets) {
-        if ($byHost.ContainsKey($t)) {
-            $out += [pscustomobject]@{ ComputerName = $t; Success = $true; Result = $byHost[$t]; Error = $null }
+        if ($byLocal.ContainsKey($t)) {
+            $out += $byLocal[$t]
+        } elseif ($byHost.ContainsKey($t)) {
+            $out += [pscustomobject]@{ ComputerName = $t; Success = $true; Result = $byHost[$t]; Error = $null; ErrorCode = $null }
         } else {
-            $msg = if ($errByHost.ContainsKey($t)) { $errByHost[$t] }
-                    elseif ($general.Count -gt 0)   { $general -join '; ' }
+            $code = $null
+            $msg  = if ($errByHost.ContainsKey($t)) { $errByHost[$t].Message; $code = $errByHost[$t].Code }
+                    elseif ($general.Count -gt 0)   { @($general.Message) -join '; '; if ($general.Count -eq 1) { $code = $general[0].Code } }
                     else                            { 'No result was returned and no error was reported.' }
-            $out += [pscustomobject]@{ ComputerName = $t; Success = $false; Result = $null; Error = $msg }
+            $out += [pscustomobject]@{ ComputerName = $t; Success = $false; Result = $null; Error = $msg; ErrorCode = $code }
         }
     }
     return $out
@@ -116,7 +147,9 @@ function Get-ADTRemoteFailure {
             $null $null)
     }
 
-    $kb = Get-ADTKnowledge -Message $msg -Target $ComputerName
+    # The code first: the message is localized, so matching its text only works on English systems
+    $kb = if ($Row.PSObject.Properties['ErrorCode'] -and $Row.ErrorCode) { Get-ADTKnowledge -Code $Row.ErrorCode -Remoting -Target $ComputerName }
+    if (-not $kb -or -not $kb.Known) { $kb = Get-ADTKnowledge -Message $msg -Remoting -Target $ComputerName }
     if ($kb.Known) {
         return (& $build $kb.Code $kb.Title `
             "The check runs its probe on $ComputerName over PowerShell remoting and did not run there. $($kb.RootCause)" `
@@ -176,7 +209,7 @@ function Get-ADTProbeFailure {
     }
     else {
         $category  = 'Failed'
-        $rootCause = "$Command ran on $ComputerName over an open remoting session and failed there: $msg"
+        $rootCause = "$Command ran on $ComputerName and failed there: $msg"
         $fix       = "Run the command on $ComputerName to see the full error, and check the event log of the service it queries."
     }
 
