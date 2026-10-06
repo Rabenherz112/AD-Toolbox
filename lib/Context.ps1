@@ -59,7 +59,7 @@ function Initialize-ADTContext {
             $ctx.DiscoveryMethod = 'ActiveDirectory'
         }
         else {
-            $ctx = Initialize-ADTContextFromDotNet -Context $ctx -ScanForest:$ScanForest
+            $ctx = Initialize-ADTContextFromDotNet -Context $ctx -Domain $Domain -Credential $Credential -ScanForest:$ScanForest
             $ctx.DiscoveryMethod = 'DotNet'
         }
     }
@@ -70,8 +70,11 @@ function Initialize-ADTContext {
 
     # If a single -Server was supplied, narrow the target set to it
     if ($Server) {
-        $match = $ctx.DomainControllers | Where-Object { $_.HostName -like "$Server*" -or $_.Name -eq $Server }
-        if ($match) { $ctx.DomainControllers = @($match) }
+        $match = @($ctx.DomainControllers | Where-Object { $_.Name -eq $Server -or $_.HostName -eq $Server -or $_.HostName -like "$Server.*" -or $_.IPv4 -eq $Server })
+        if ($match.Count -gt 0) { $ctx.DomainControllers = $match }
+        elseif (@($ctx.DomainControllers).Count -gt 0) {
+            Write-ADTLog -Level Warn -Message "-Server '$Server' does not match any discovered DC; diagnostics will run against all $(@($ctx.DomainControllers).Count) DC(s)."
+        }
     }
 
     return [pscustomobject]$ctx
@@ -90,6 +93,9 @@ function New-ADTDcObject {
         [string]$ObjectGuid
     )
 
+    # A half-removed DC can come back without a host name, and an empty name makes remote cmdlets query this host instead
+    if (-not $HostName -and $Name -and $DomainName) { $HostName = "$Name.$DomainName" }
+
     [pscustomobject]@{
         Name            = $Name
         HostName        = $HostName
@@ -102,6 +108,29 @@ function New-ADTDcObject {
         ObjectGuid      = $ObjectGuid
         IsReachable     = $null
     }
+}
+
+function Get-ADTDsaGuidMap {
+    <# NTDS Settings DN -> objectGUID. That GUID names a DC's _msdcs CNAME, and Get-ADDomainController does not return it #>
+    param(
+        $DomainControllers,
+        [string]$Server,
+        [System.Management.Automation.PSCredential]$Credential
+    )
+
+    $map = @{}
+    $dn  = "$($DomainControllers | ForEach-Object { $_.NTDSSettingsObjectDN } | Where-Object { $_ } | Select-Object -First 1)"
+    $at  = $dn.IndexOf('CN=Sites,', [System.StringComparison]::OrdinalIgnoreCase)
+    if ($at -lt 0) { return $map }
+
+    $params = @{ LDAPFilter = '(objectClass=nTDSDSA)'; SearchBase = $dn.Substring($at); Server = $Server; ErrorAction = 'Stop' }
+    if ($Credential) { $params['Credential'] = $Credential }
+    try {
+        foreach ($dsa in @(Get-ADObject @params)) { $map[[string]$dsa.DistinguishedName] = [string]$dsa.ObjectGUID }
+    } catch {
+        Write-ADTLog -Level Warn -Message "Could not read the DSA GUIDs from '$Server': $($_.Exception.Message)"
+    }
+    return $map
 }
 
 function Initialize-ADTContextFromModule {
@@ -119,7 +148,7 @@ function Initialize-ADTContextFromModule {
     if ($Domain) { $domParams['Server'] = $Domain }
 
     $dom    = Get-ADDomain @domParams -ErrorAction Stop
-    $forest = Get-ADForest @common -ErrorAction SilentlyContinue
+    $forest = Get-ADForest @domParams -ErrorAction SilentlyContinue
 
     $Context.Domain           = $dom.DNSRoot
     $Context.DomainDN         = $dom.DistinguishedName
@@ -142,10 +171,12 @@ function Initialize-ADTContextFromModule {
     foreach ($d in $scanDomains) {
         try {
             $dcParams = @{ Filter = '*'; Server = $d } + $common
-            foreach ($dc in (Get-ADDomainController @dcParams -ErrorAction Stop)) {
+            $found    = @(Get-ADDomainController @dcParams -ErrorAction Stop)
+            $dsaGuids = Get-ADTDsaGuidMap -DomainControllers $found -Server $d -Credential $Credential
+            foreach ($dc in $found) {
                 $dcs += New-ADTDcObject -Name $dc.Name -HostName $dc.HostName -Site $dc.Site -IPv4 $dc.IPv4Address `
                         -OS $dc.OperatingSystem -IsGC $dc.IsGlobalCatalog -IsRODC $dc.IsReadOnly -DomainName $d `
-                        -ObjectGuid $(if ($dc.ObjectGUID) { $dc.ObjectGUID.Guid } else { $null })
+                        -ObjectGuid $dsaGuids[[string]$dc.NTDSSettingsObjectDN]
             }
         } catch {
             Write-ADTLog -Level Warn -Message "Could not enumerate DCs for domain '$d': $($_.Exception.Message)"
@@ -159,10 +190,19 @@ function Initialize-ADTContextFromModule {
 function Initialize-ADTContextFromDotNet {
     param(
         $Context,
+        [string]$Domain,
+        [System.Management.Automation.PSCredential]$Credential,
         [switch]$ScanForest
     )
 
-    $dom    = [System.DirectoryServices.ActiveDirectory.Domain]::GetCurrentDomain()
+    $dom = if ($Domain -or $Credential) {
+        $dirArgs = @('Domain')
+        if ($Domain)     { $dirArgs += $Domain }
+        if ($Credential) { $dirArgs += $Credential.UserName, $Credential.GetNetworkCredential().Password }
+        [System.DirectoryServices.ActiveDirectory.Domain]::GetDomain((New-Object System.DirectoryServices.ActiveDirectory.DirectoryContext -ArgumentList $dirArgs))
+    } else {
+        [System.DirectoryServices.ActiveDirectory.Domain]::GetCurrentDomain()
+    }
     $forest = $dom.Forest
 
     $Context.Domain           = $dom.Name
@@ -186,8 +226,15 @@ function Initialize-ADTContextFromDotNet {
     foreach ($d in $scanDomains) {
         try {
             foreach ($dc in $d.DomainControllers) {
+                # IPAddress is whatever the resolver lists first, which is often the IPv6 address
+                $ipv4 = [string]$dc.IPAddress
+                if ($ipv4 -notmatch '^\d+(\.\d+){3}$') {
+                    $ipv4 = try {
+                        [string]([System.Net.Dns]::GetHostAddresses($dc.Name) | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | Select-Object -First 1)
+                    } catch { '' }
+                }
                 $dcs += New-ADTDcObject -Name (($dc.Name -split '\.')[0]) -HostName $dc.Name -Site $dc.SiteName `
-                        -IPv4 $dc.IPAddress -OS $dc.OSVersion -IsGC $null -IsRODC $null -DomainName $d.Name
+                        -IPv4 $ipv4 -OS $dc.OSVersion -IsGC $null -IsRODC $null -DomainName $d.Name
             }
         } catch { }
     }
@@ -212,10 +259,12 @@ function Get-ADTDomainControllerSet {
             Import-Module ActiveDirectory -ErrorAction Stop
             $params = @{ Filter = '*'; Server = $Domain; ErrorAction = 'Stop' }
             if ($Context.Credential) { $params['Credential'] = $Context.Credential }
-            $dcs = @(Get-ADDomainController @params | ForEach-Object {
+            $found    = @(Get-ADDomainController @params)
+            $dsaGuids = Get-ADTDsaGuidMap -DomainControllers $found -Server $Domain -Credential $Context.Credential
+            $dcs = @($found | ForEach-Object {
                 New-ADTDcObject -Name $_.Name -HostName $_.HostName -Site $_.Site -IPv4 $_.IPv4Address `
                     -OS $_.OperatingSystem -IsGC $_.IsGlobalCatalog -IsRODC $_.IsReadOnly -DomainName $Domain `
-                    -ObjectGuid $(if ($_.ObjectGUID) { $_.ObjectGUID.Guid } else { $null })
+                    -ObjectGuid $dsaGuids[[string]$_.NTDSSettingsObjectDN]
             })
             if ($dcs.Count -gt 0) {
                 return [pscustomobject]@{
@@ -233,7 +282,7 @@ function Get-ADTDomainControllerSet {
     $scoped = @($Context.DomainControllers | Where-Object { -not $_.Domain -or $_.Domain -eq $Domain })
     [pscustomobject]@{
         DomainControllers = $scoped
-        IsComplete        = (-not $Context.TargetServer)
+        IsComplete        = (-not $Context.TargetServer -and $scoped.Count -gt 0)
         Source            = $(if ($Context.TargetServer) {
                                 "context narrowed to -Server '$($Context.TargetServer)'"
                             } else {
