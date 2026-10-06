@@ -22,6 +22,9 @@ function Initialize-ADTLog {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $script:ADTLogPath = Join-Path $OutputPath "ADToolbox-$stamp.log"
     Write-ADTLog -Level Info -Message "Log started: $script:ADTLogPath"
+    if (-not (Test-Path -LiteralPath $script:ADTLogPath)) {
+        Write-Host "The log file could not be created, so nothing is logged: $script:ADTLogPath" -ForegroundColor Yellow
+    }
     return $script:ADTLogPath
 }
 
@@ -34,7 +37,11 @@ function Write-ADTLog {
     $line = '{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}' -f (Get-Date), $Level.ToUpper(), $Message
 
     if ($script:ADTLogPath) {
-        try { Add-Content -Path $script:ADTLogPath -Value $line -Encoding UTF8 } catch { }
+        # Another process (virus scanner, backup) can hold the file for a moment. Without a retry that line is lost
+        foreach ($try in 1..5) {
+            try { Add-Content -LiteralPath $script:ADTLogPath -Value $line -Encoding UTF8 -ErrorAction Stop; break }
+            catch { if (Test-Path -LiteralPath $script:ADTLogPath) { Start-Sleep -Milliseconds 40 } else { break } }
+        }
     }
 
     if ($script:ADTQuiet -and $Level -in @('Debug','Info','Success')) { return }
