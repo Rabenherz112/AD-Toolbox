@@ -41,13 +41,14 @@ function Import-ADTRun {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path $Path)) { throw "Run file not found: $Path" }
-    return (Get-Content -Path $Path -Raw | ConvertFrom-Json)
+    return (Get-Content -Path $Path -Raw -Encoding UTF8 | ConvertFrom-Json)
 }
 
 function Compare-ADTRun {
     <#
         Diff the current findings against a saved baseline. Key = Source|Target|Title.
-        Returns Added (new), Resolved (gone), and Changed (severity differs)
+        Returns Added (new), Resolved (gone), Changed (severity differs), and NotChecked (baseline
+        findings of modules that did not run this time, so nothing can be said about them)
     #>
     [CmdletBinding()]
     param(
@@ -62,7 +63,10 @@ function Compare-ADTRun {
     $curMap = @{}
     foreach ($c in @($Current))       { $curMap[(& $key $c)]  = $c }
 
-    $added = @(); $resolved = @(); $changed = @()
+    # Skipped and failed modules only leave a 'Toolkit' finding behind
+    $checked = @(@($Current) | Where-Object { $_ -and $_.Target -ne 'Toolkit' } | ForEach-Object { [string]$_.Source } | Select-Object -Unique)
+
+    $added = @(); $resolved = @(); $changed = @(); $notChecked = @()
     foreach ($k in $curMap.Keys) {
         if (-not $baseMap.ContainsKey($k)) { $added += $curMap[$k] }
         elseif ($baseMap[$k].Severity -ne $curMap[$k].Severity) {
@@ -70,7 +74,8 @@ function Compare-ADTRun {
         }
     }
     foreach ($k in $baseMap.Keys) {
-        if (-not $curMap.ContainsKey($k)) { $resolved += $baseMap[$k] }
+        if ($curMap.ContainsKey($k)) { continue }
+        if ([string]$baseMap[$k].Source -in $checked) { $resolved += $baseMap[$k] } else { $notChecked += $baseMap[$k] }
     }
 
     [pscustomobject]@{
@@ -78,5 +83,6 @@ function Compare-ADTRun {
         Added        = $added
         Resolved     = $resolved
         Changed      = $changed
+        NotChecked   = $notChecked
     }
 }
