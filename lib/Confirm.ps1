@@ -23,6 +23,7 @@ function Confirm-ADTAction {
         [switch]$WhatIf
     )
 
+    if (-not $Target) { $Target = 'the domain' }   # callers pass '' when no target was given
     $risk = $Module.RiskLevel
     if ($WhatIf)            { return $true }
     if ($risk -eq 'ReadOnly') { return $true }
@@ -31,10 +32,10 @@ function Confirm-ADTAction {
 
     if ($Interactive) {
         switch ($risk) {
-            'LowImpact'  { return (Read-ADTYesNo "Run $label?") }
+            'LowImpact'  { return (Read-ADTYesNo "Run ${label}?") }
             'Disruptive' {
                 Write-Host "  WARNING: this is a DISRUPTIVE change against '$Target'." -ForegroundColor Yellow
-                return (Read-ADTYesNo "Proceed with $label?")
+                return (Read-ADTYesNo "Proceed with ${label}?")
             }
             'HighRisk'   {
                 Write-Host ""

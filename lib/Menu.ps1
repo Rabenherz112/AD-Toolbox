@@ -69,7 +69,7 @@ function Show-ADTMenu {
             '^[Ll]$' { Show-ADTModuleList -Registry $Registry; Pause-ADT }
             '^[Dd]$' {
                 $p = Read-Host "   Path to baseline run JSON"
-                if (Test-Path $p) {
+                if ($p -and (Test-Path $p)) {
                     $mods = Select-ADTFullTestModules -Registry $Registry
                     Invoke-ADTMenuRun -Modules $mods -Context $Context -Registry $Registry -OutputPath $OutputPath -Interactive -BaselinePath $p
                 } else {
@@ -77,7 +77,7 @@ function Show-ADTMenu {
                     Start-Sleep 1
                 }
             }
-            '^\d+$' {
+            '^\d{1,4}$' {
                 $idx = [int]$choice - 1
                 if ($idx -ge 0 -and $idx -lt $areas.Count) {
                     Show-ADTAreaMenu -Area $areas[$idx] -Context $Context -Registry $Registry -OutputPath $OutputPath
@@ -150,7 +150,7 @@ function Resolve-ADTSelection {
     if ($Selection -match '^\*$') { return $Modules }
     $out = @()
     foreach ($tok in ($Selection -split '[,\s]+' | Where-Object { $_ })) {
-        if ($tok -match '^\d+$') {
+        if ($tok -match '^\d{1,4}$') {
             $i = [int]$tok - 1
             if ($i -ge 0 -and $i -lt $Modules.Count) { $out += $Modules[$i] }
         }
@@ -174,7 +174,7 @@ function Invoke-ADTMenuRun {
     }
 
     Write-Host "`n   Running $(@($Modules).Count) module(s)...`n" -ForegroundColor Cyan
-    $findings = Invoke-ADTModules -Modules $Modules -Context $Context -Interactive:$Interactive
+    $findings = @(Invoke-ADTModules -Modules $Modules -Context $Context -Interactive:$Interactive)
     $script:ADTLastFindings = $findings
 
     $drift = $null
@@ -197,7 +197,7 @@ function Invoke-ADTMenuRun {
             $act = $Registry | Where-Object { $_.Kind -in 'Action','Utility' -and $_.Id -eq $aid } | Select-Object -First 1
             if ($act) {
                 $tgt = Read-Host "   Target (DC/empty for domain)"
-                $r = Invoke-ADTModule -Module $act -Context $Context -Target $tgt -Interactive
+                $r = @(Invoke-ADTModule -Module $act -Context $Context -Target $tgt -Interactive)
                 Write-ADTConsoleReport -Findings $r -Context $Context
             } else {
                 Write-Host "   No such action." -ForegroundColor Yellow
