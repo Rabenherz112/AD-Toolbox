@@ -50,6 +50,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 
+# Without this an unhandled error ends in exit code 1, which means Low/Medium findings
+trap {
+    Write-Host "AD-Toolbox failed: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host $_.ScriptStackTrace -ForegroundColor DarkGray
+    exit 3
+}
+
 #region Initialization
 
 # Load engine
@@ -58,19 +65,21 @@ Get-ChildItem -Path (Join-Path $root 'lib') -Filter '*.ps1' -File | ForEach-Obje
 # Load config
 $config = $null
 $cfgPath = Join-Path $root 'config\config.json'
-try { if (Test-Path $cfgPath) { $config = Get-Content $cfgPath -Raw | ConvertFrom-Json } } catch { }
+$configError = $null
+try { if (Test-Path $cfgPath) { $config = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } } catch { $configError = $_.Exception.Message }
 if (-not $config) { $config = [pscustomobject]@{} }
 
 if (-not $OutputPath) {
     $OutputPath = if ($config.PSObject.Properties['OutputPath'] -and $config.OutputPath) {
         $p = $config.OutputPath
-        if ($p -like '.*') { Join-Path $root ($p -replace '^[./\\]+','') } else { $p }
+        if ($p -like '.*') { [System.IO.Path]::GetFullPath((Join-Path $root $p)) } else { $p }
     } else { Join-Path $root 'output' }
 }
 
 # Initialize logging
 Initialize-ADTLog -OutputPath $OutputPath -Quiet:$Quiet | Out-Null
 Write-ADTLog -Level Info -Message "AD-Toolbox starting (PS $($PSVersionTable.PSVersion))"
+if ($configError) { Write-ADTLog -Level Warn -Message "config\config.json could not be read, so its settings (ExcludeModules, OutputPath, ...) are ignored: $configError" }
 
 # Probe tooling
 $tools = Get-ADTTools
@@ -86,6 +95,7 @@ $registry = Get-ADTModuleRegistry -Root $root
 if ($config.PSObject.Properties['ExcludeModules'] -and $config.ExcludeModules) {
     $registry = $registry | Where-Object { $_.Id -notin $config.ExcludeModules }
 }
+if ($ReadOnly) { $registry = $registry | Where-Object { $_.Kind -ne 'Action' -and -not $_.Writes } }
 Write-ADTLog -Level Info -Message "Discovered $(@($registry).Count) module(s)."
 Write-ADTLog -Level Debug -Message "Modules: $(@($registry | ForEach-Object { $_.Id }) -join ', ')"
 
@@ -124,6 +134,9 @@ if (-not $cliMode) {
 # Normalize list args: allow both real arrays and a single comma-joined string
 if ($Run)  { $Run  = @($Run  | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 if ($Area) { $Area = @($Area | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+
+foreach ($id in $Run)    { if ($id -notin $registry.Id)     { Write-ADTLog -Level Warn -Message "-Run '$id' does not match any available module." } }
+foreach ($name in $Area) { if ($name -notin $registry.Area) { Write-ADTLog -Level Warn -Message "-Area '$name' does not match any available area." } }
 
 $selected = @()
 if ($FullTest) { $selected += Select-ADTFullTestModules -Registry $registry -ReadOnly:$ReadOnly }
