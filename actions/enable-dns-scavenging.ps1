@@ -38,11 +38,21 @@
         $dcMatch = $Context.DomainControllers | Where-Object { $_.Name -eq $Target -or $_.HostName -eq $Target } | Select-Object -First 1
         $zoneName = $null
         if ($Target -and -not $dcMatch) {
-            try {
-                $zoneName = (Get-DnsServerZone -ComputerName $pdc -Name $Target -ErrorAction Stop).ZoneName
-            } catch {
+            # The PDC emulator does not have to host the zone, so try every writable DC (PDC emulator first)
+            $candidates = @(@($pdc) + @($Context.DomainControllers | Where-Object { -not $_.IsRODC -and $_.HostName -ne $pdc } | ForEach-Object { $_.HostName }))
+            $errors     = @()
+            foreach ($candidate in $candidates) {
+                try {
+                    $zoneName   = (Get-DnsServerZone -ComputerName $candidate -Name $Target -ErrorAction Stop).ZoneName
+                    $zoneServer = $candidate
+                    break
+                } catch {
+                    $errors += "${candidate}: $(Get-ADTErrorText $_)"
+                }
+            }
+            if (-not $zoneName) {
                 return (New-ADTFinding -Severity Info -Area DNS -Target $Target `
-                        -Title "'$Target' is neither a known DC nor a DNS zone" -Evidence $_.Exception.Message)
+                        -Title "'$Target' is neither a known DC nor a DNS zone" -Evidence $errors)
             }
         }
 
@@ -52,39 +62,48 @@
                 return (New-ADTFinding -Severity Info -Area DNS -Target $zoneName -Title "WhatIf: would enable aging on zone '$zoneName'")
             }
             try {
-                Set-DnsServerZoneAging -ComputerName $pdc -Name $zoneName -Aging $true -ErrorAction Stop
+                Set-DnsServerZoneAging -ComputerName $zoneServer -Name $zoneName -Aging $true -ErrorAction Stop
                 return (New-ADTFinding -Severity OK -Area DNS -Target $zoneName -Title "Aging enabled on zone '$zoneName'" `
                         -RootCause 'Records only start carrying timestamps from now on; nothing is scavenged until a designated scavenging server runs the sweep.')
             } catch {
-                return (New-ADTFinding -Severity High -Area DNS -Target $zoneName -Title "Failed to enable aging on zone '$zoneName'" -Evidence $_.Exception.Message)
+                return (New-ADTFinding -Severity High -Area DNS -Target $zoneName -Title "Failed to enable aging on zone '$zoneName'" -Evidence (Get-ADTErrorText $_))
             }
         }
 
         # Server mode: designate a scavenging server. RODCs cannot scavenge an AD-integrated zone
         $dc = if ($dcMatch) { $dcMatch.HostName } else { $pdc }
+        $domainZone = if ($dcMatch.Domain) { $dcMatch.Domain } else { $Context.Domain }
         if ($dcMatch -and $dcMatch.IsRODC) {
             return (New-ADTFinding -Severity Info -Area DNS -Target $dcMatch.Name `
                     -Title "$($dcMatch.Name) is an RODC and cannot scavenge AD-integrated zones" `
                     -Remediation 'Designate a writable DC (the PDC emulator is the usual choice) as the scavenging server instead.')
         }
 
-        # ScavengingInterval is the timer that actually runs the sweep - setting ScavengingState
-        # alone leaves the server doing nothing, so both are set here. 7 days is the DNS default
+        # ScavengingInterval alone turns the sweep on. ScavengingState is left as it is: despite its name it
+        # sets whether NEW zones start with aging enabled, which nobody asked for here. 7 days is the DNS default
         $interval = [timespan]::FromDays(7)
         if ($Context.WhatIf) {
-            return (New-ADTFinding -Severity Info -Area DNS -Target $dc -Title "WhatIf: would designate $dc as scavenging server (interval $interval) and enable aging on zone '$($Context.Domain)'")
+            return (New-ADTFinding -Severity Info -Area DNS -Target $dc -Title "WhatIf: would designate $dc as scavenging server (interval $interval) and enable aging on zone '$domainZone'")
         }
         try {
-            Set-DnsServerScavenging -ComputerName $dc -ScavengingState $true -ScavengingInterval $interval -ErrorAction Stop
+            Set-DnsServerScavenging -ComputerName $dc -ScavengingInterval $interval -ErrorAction Stop
             $aged = ''
+            $agingFailed = $null
             try {
-                Set-DnsServerZoneAging -ComputerName $dc -Name $Context.Domain -Aging $true -ErrorAction Stop
-                $aged = "; aging enabled on $($Context.Domain)"
-            } catch { }
-            return (New-ADTFinding -Severity OK -Area DNS -Target $dc -Title "DNS scavenging enabled on $dc (interval $interval)$aged" `
-                    -RootCause 'Confirm RefreshInterval/NoRefreshInterval are appropriate before stale records age out. One designated scavenging server is enough - its deletions replicate to the other DCs.')
+                Set-DnsServerZoneAging -ComputerName $dc -Name $domainZone -Aging $true -ErrorAction Stop
+                $aged = "; aging enabled on $domainZone"
+            } catch {
+                $agingFailed = New-ADTFinding -Severity Medium -Area DNS -Target $domainZone `
+                    -Title "Aging could not be enabled on zone '$domainZone'" `
+                    -Evidence @("Server: $dc", "Error:  $(Get-ADTErrorText $_)") `
+                    -RootCause "Scavenging was enabled on $dc, but the zone itself refused the aging setting." `
+                    -Impact 'The sweep runs but skips this zone, so its stale records are never removed.' `
+                    -Remediation "Fix the error shown, then run this action again with '$domainZone' as the target."
+            }
+            return @((New-ADTFinding -Severity OK -Area DNS -Target $dc -Title "DNS scavenging enabled on $dc (interval $interval)$aged" `
+                    -RootCause 'Confirm RefreshInterval/NoRefreshInterval are appropriate before stale records age out. One designated scavenging server is enough - its deletions replicate to the other DCs.'), $agingFailed)
         } catch {
-            return (New-ADTFinding -Severity High -Area DNS -Target $dc -Title "Failed to enable scavenging on $dc" -Evidence $_.Exception.Message)
+            return (New-ADTFinding -Severity High -Area DNS -Target $dc -Title "Failed to enable scavenging on $dc" -Evidence (Get-ADTErrorText $_))
         }
     }
 }
