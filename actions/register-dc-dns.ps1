@@ -84,7 +84,7 @@
                 $res      = $row.Result
                 $evidence = (@($res.Steps) -join ' | ')
                 if ($res.Failed) {
-                    $kb = Get-ADTKnowledge -Message ([string]$(if ($res.Error) { $res.Error } else { $evidence }))
+                    $kb = Get-ADTKnowledge -Message ([string]$(if ($res.Error) { $res.Error } else { $evidence })) -Target ([string]$t)
                     $findings += New-ADTFinding -Severity High -Area DNS -Target $t `
                         -Title "Re-registering DNS records on $t reported errors" -Evidence $evidence `
                         -RootCause $kb.RootCause -Impact $kb.Impact -Remediation $kb.Fix
@@ -120,7 +120,7 @@
                     -Impact 'If the missing record was the DC A record rather than an SRV record, it is still missing.' `
                     -Remediation "Run 'ipconfig /registerdns' on $t, or enable PowerShell remoting to it and re-run this action."
             } else {
-                $kb = Get-ADTKnowledge -Message $text
+                $kb = Get-ADTKnowledge -Message $text -Target ([string]$t)
                 $findings += New-ADTFinding -Severity High -Area DNS -Target $t `
                     -Title "Could not re-register DNS records on $t" `
                     -Evidence "remoting: $remoteError | nltest /dsregdns /server:$t -> exit $code - $text" `

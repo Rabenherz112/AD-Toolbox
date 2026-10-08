@@ -34,12 +34,14 @@
         }
 
         $out = repadmin /syncall $dc /AdeP 2>&1
-        $text = ($out | Out-String)
-        $probe = $text -replace '(?i)no errors?', ''
+        # Judged by its text: repadmin's exit code is not 0 on success either (/showrepl returned 234 on a healthy DC). It also puts an empty line after every line
+        # As plain strings: PowerShell 5.1 wraps stderr lines in error records whose rendering always contains the word 'Error'
+        $text = (@($out | ForEach-Object { [string]$_ } | Where-Object { $_.Trim() }) -join [Environment]::NewLine)
+        $probe = $text -replace '(?i)no errors?|(ohne|keine) fehler', ''
         $bad   = ($probe -match '(?i)error|failed|fehler|0x[0-9a-fA-F]+')
 
         if ($bad) {
-            $kb = Get-ADTKnowledge -Message $text
+            $kb = Get-ADTKnowledge -Message $text -Target ([string]$dc)
             return (New-ADTFinding -Severity High -Area Replication -Target $dc `
                     -Title "Forced replication on $dc reported errors" `
                     -Evidence $text -RootCause $kb.RootCause -Impact $kb.Impact -Remediation $kb.Fix)
