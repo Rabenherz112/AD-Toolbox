@@ -7,7 +7,7 @@
     its record. Linked from dns-configuration-hygiene
 
     Target resolution:
-      * a known DC name/hostname -> the domain zone, set on that DC
+      * a known DC name/hostname -> the zone of its domain, set on that DC
       * anything else            -> a zone name, set on the first writable DNS server that hosts it (PDC emulator first)
       * empty                    -> the domain zone, set on the PDC emulator
 #>
@@ -42,7 +42,7 @@
                         -Remediation 'Target a writable DC, or pass the zone name instead.')
             }
             $dnsServer = $dcMatch.HostName
-            $zone = $Context.Domain
+            $zone = if ($dcMatch.Domain) { $dcMatch.Domain } else { $Context.Domain }
         }
         elseif ($Target) {
             # A zone name: use the first writable server that hosts it
@@ -55,7 +55,7 @@
                     $dnsServer = $candidateServer
                     break
                 } catch {
-                    $errors += "${candidateServer}: $($_.Exception.Message)"
+                    $errors += "${candidateServer}: $(Get-ADTErrorText $_)"
                 }
             }
             if (-not $dnsServer) {
@@ -82,7 +82,7 @@
             return (New-ADTFinding -Severity OK -Area DNS -Target $zone -Title "Zone '$zone' set to Secure dynamic updates" -Evidence "Set on: $dnsServer")
         } catch {
             return (New-ADTFinding -Severity High -Area DNS -Target $zone -Title "Failed to set Secure updates on '$zone'" `
-                    -Evidence @("Server: $dnsServer", "Error:  $($_.Exception.Message)"))
+                    -Evidence @("Server: $dnsServer", "Error:  $(Get-ADTErrorText $_)"))
         }
     }
 }
