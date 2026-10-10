@@ -4,7 +4,55 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [unreleased]
 
-- N/A
+Clearer findings, usable evidence in every report, and fixes for things that quietly did the wrong thing.
+
+### Fixes
+
+- When a check cannot reach a domain controller, you now get the reason (wrong permissions, authentication failure, ...) with advice
+- Console, HTML, and CSV reports all show Evidence again, so findings like "1 DC missing" actually name which one
+- Evidence is readable in the console: one fact per line (or one row per DC / forwarder), with wrapping
+- DNS checks name the controllers involved, call out RODCs when relevant
+- Several DNS findings showed the wrong evidence or none at all (aging settings, zone sync mismatches, SRV/A lookups, conditional forwarder targets). Those now show what was actually checked, and DCs that did not answer are listed instead of quietly dropped
+- A DC without the DNS Server role is reported as "not checked" (Info), not as an error
+- Suggested fixes no longer leave `<target>` or `<fqdn>` placeholders in the text
+- `set-dns-secure-updates` works unattended again
+- Settings are now loaded from `config\config.json` (previously ignored)
+- Permission / domain-access advice now says to run as a user with the right rights (instead of suggesting `-Credential`)
+- `force-replication` no longer treats `repadmin`'s success text ("SyncAll terminated with no errors") as a failure
+- Knowledge base entry 8453 no longer links a non-existent `repair-secure-channel` action
+- The `_msdcs` CNAME check never ran because the DSA GUID was read from a property that does not exist. It does now, and says so when the GUID is not available
+- `dns-dc-srv-record` no longer takes an SOA answer (name exists, record does not) for a present SRV, A or CNAME record
+- `-Server DC1` no longer selects `DC10` as well, and a `-Server` that matches no DC gives a warning
+- `-Domain` and `-Credential` are no longer ignored when the ActiveDirectory module is missing
+- With `-Forest`, domain-scoped zones and conditional forwarders are only expected in their own domain, DCs of other domains are recognised as DNS servers, and DNS hygiene covers the zones of every domain
+- `-ReadOnly` now applies to `-Run`, `-Area` and the menu, not only to `-FullTest`
+- Unknown `-Run` / `-Area` names give a warning instead of being skipped silently
+- `enable-dns-scavenging` finds zones the PDC emulator does not host, and reports when aging could not be enabled
+- `force-replication` no longer reads the German success text as a failure
+- "Access is denied" from `repadmin` / `nltest` is no longer explained as a WinRM problem
+- The confirmation prompt of an action names the action and its target again
+- The menu no longer closes on an empty baseline path, an oversized number, or a module without findings
+- JSON reports are always an array, also with one or no finding
+- Remoting and DNS failures are recognised by their error code, so the explanations also work on non-English systems
+- RODCs are no longer reported as missing from the domain-wide LDAP SRV record, which they never register. Their site record is checked instead
+- `dns-conditional-forwarders` no longer counts a target as working when it only answers with the SOA of a parent zone
+- Drift compare no longer lists findings of modules that did not run as resolved
+- An unhandled engine error exits with 3 as documented, not 1, and an unreadable `config.json` gives a warning
+- Error codes are no longer picked out of GUIDs and IP addresses, and 1722 (RPC server unavailable) is explained
+- Failed DNS server queries show the cause (for example "RPC server is unavailable, error 1722"), which the cmdlets leave out of their message
+- Checks that run on a DC work without WinRM when AD-Toolbox is started on that DC
+- More WinRM errors are explained: something else answering on the WinRM port, and a computer that cannot be found
+- `dns-configuration-hygiene` also reports reverse zones that accept nonsecure updates (Low)
+- `dns-zone-sync` no longer compares `TrustAnchors` like a normal zone
+- `dc-dns-client-settings` no longer reports the IPv6 entry (`::1`) of an interface as an interface without an alternate DNS server
+- `enable-dns-scavenging` no longer turns on aging for all zones created later
+- JSON reports contain the time as ISO 8601, also from PowerShell 5.1
+- Log lines are no longer lost when another program holds the log file for a moment
+- An `OutputPath` starting with `..` in the config is resolved correctly
+
+### Other
+
+- Starter templates for new diagnostics and actions (`diagnostics/_template-diagnostic.ps1`, `actions/_template-action.ps1`)
 
 ## [v0.2.0-alpha] - 2026-09-04
 
