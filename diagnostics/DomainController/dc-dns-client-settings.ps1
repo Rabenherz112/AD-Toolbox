@@ -22,7 +22,6 @@
     Synopsis          = 'Verify each DC points its DNS client at AD DNS, in a sane order (not public/empty/self-only)'
     Writes            = $false
     IncludeInFullTest = $true
-    Tags              = @('dns','domaincontroller','client','core')
 
     Run = {
         param($Context)
@@ -95,13 +94,22 @@
             $report
         }
 
-        $dcSet     = Get-ADTDomainControllerSet -Context $Context -Domain $Context.Domain
-        $domainDCs = @($dcSet.DomainControllers)
-        $hasPeers  = $domainDCs.Count -gt 1
+        # Every domain in the forest: a child domain DC commonly uses the forest root DCs for DNS
+        $scopeDomains = @(@($Context.DomainControllers | ForEach-Object { $_.Domain }) + $Context.Domain | Where-Object { $_ } | Select-Object -Unique)
+        $setByDomain  = @{}
+        foreach ($d in @($scopeDomains + @($Context.Domains) | Where-Object { $_ } | Select-Object -Unique)) {
+            $setByDomain[$d] = Get-ADTDomainControllerSet -Context $Context -Domain $d
+        }
+        $scopeSets = @($scopeDomains | ForEach-Object { $setByDomain[$_] })
+        $dcSet     = [pscustomobject]@{
+            IsComplete = (@($scopeSets | Where-Object { -not $_.IsComplete }).Count -eq 0)
+            Source     = (@($scopeSets | ForEach-Object { $_.Source }) -join '; ')
+        }
+        $knownDCs  = @($setByDomain.Values | ForEach-Object { $_.DomainControllers })
 
         # AD only reports IPv4Address, however AAAA is resolved too, so we need to check both
         $dcByIp = @{}
-        foreach ($dc in $domainDCs) {
+        foreach ($dc in $knownDCs) {
             if ($dc.IPv4) { $dcByIp[(& $normIp $dc.IPv4)] = $dc.Name }
             foreach ($type in 'A','AAAA') {
                 try {
@@ -129,25 +137,29 @@
         }
 
         foreach ($dc in $Context.DomainControllers) {
+            $ownDomain = if ($dc.Domain) { $dc.Domain } else { $Context.Domain }
+            $hasPeers  = $ownDomain -and @($setByDomain[$ownDomain].DomainControllers).Count -gt 1
             $row = $rowByHost[$dc.HostName]
             if (-not $row -or -not $row.Success) {
+                $fail = Get-ADTRemoteFailure -Row $row -ComputerName $dc.HostName
                 $findings += New-ADTFinding -Severity Low -Area DomainController -Target $dc.Name `
                     -Title "DNS client settings on $($dc.Name) could not be checked" `
-                    -Evidence $(if ($row) { [string]$row.Error } else { 'No result row was produced for this DC.' }) `
-                    -RootCause 'The check runs on the DC over PowerShell remoting, and this DC could not be reached.' `
+                    -Evidence $fail.Evidence `
+                    -RootCause $fail.RootCause `
                     -Impact 'DNS client misconfiguration on this DC is invisible to this check - treat it as unverified, not healthy.' `
-                    -Remediation 'Enable PowerShell remoting to this DC (or run the toolkit from it), then re-run.'
+                    -Remediation $fail.Remediation
                 continue
             }
 
             $dcReport = $row.Result
             if ($dcReport.Error) {
-                $kb = Get-ADTKnowledge -Message ([string]$dcReport.Error)
+                $probeFail = Get-ADTProbeFailure -Message ([string]$dcReport.Error) -ComputerName $dc.HostName `
+                    -Command 'Get-NetIPInterface; Get-DnsClientServerAddress; Get-NetIPAddress'
                 $findings += New-ADTFinding -Severity Low -Area DomainController -Target $dc.Name `
-                    -Title "Could not read DNS client settings on $($dc.Name)" -Evidence ([string]$dcReport.Error) `
-                    -RootCause "Reading the DNS client configuration on the DC failed: $($kb.RootCause)" `
+                    -Title "Could not read DNS client settings on $($dc.Name)" -Evidence $probeFail.Evidence `
+                    -RootCause $probeFail.RootCause `
                     -Impact 'DNS client misconfiguration on this DC is invisible to this check - treat it as unverified, not healthy.' `
-                    -Remediation $kb.Fix
+                    -Remediation $probeFail.Remediation
                 continue
             }
 
@@ -185,12 +197,14 @@
 
                 $views += [pscustomobject]@{
                     Alias   = [string]$iface.Alias
+                    Index   = $iface.Index
                     Entries = $entries
                     Summary = ("$($iface.Alias): " + (@($entries | ForEach-Object { "$($_.Ip)[$($_.Class)$(if ($_.Owner) { "=$($_.Owner)" })]" }) -join ' > '))
                 }
             }
 
-            $evidence   = if ($views.Count -gt 0) { (@($views.Summary) -join ' | ') } else { '(no DNS servers on any connected interface)' }
+            # One line per interface, so nothing that matters ends up past the console's line width
+            $evidence   = if ($views.Count -gt 0) { @($views.Summary) } else { @('(no DNS servers on any connected interface)') }
             $allEntries = @($views | ForEach-Object { $_.Entries })
 
             if ($allEntries.Count -eq 0) {
@@ -211,7 +225,7 @@
                 $issues++
                 $findings += New-ADTFinding -Severity High -Area DomainController -Target $dc.Name `
                     -Title "$($dc.Name) uses public DNS server(s) as a client resolver$(if ($preferred.Count -gt 0) { ' - as its preferred server' })" `
-                    -Evidence "$evidence | public: $(@($publics.Ip) -join ', ')" `
+                    -Evidence (@($evidence) + "Public resolvers: $(@($publics.Ip) -join ', ')") `
                     -RootCause 'A domain controller is configured to query a well-known public resolver. Those servers do not host the AD zones or the locator SRV records.' `
                     -Impact $(if ($preferred.Count -gt 0) {
                         'Every lookup this DC makes goes to the public resolver first, so it cannot locate other DCs or register its own records; replication and authentication break in ways that look intermittent.'
@@ -227,8 +241,8 @@
                 $issues++
                 $findings += New-ADTFinding -Severity $(if ($preferred.Count -gt 0) { 'High' } else { 'Medium' }) -Area DomainController -Target $dc.Name `
                     -Title "$($dc.Name) points DNS at $($unknowns.Count) address(es) that are not a DC$(if ($preferred.Count -gt 0) { ' - including its preferred server' })" `
-                    -Evidence "$evidence | not a DC: $(@($unknowns.Ip) -join ', ') | DC list: $($dcSet.Source)" `
-                    -RootCause 'Configured DNS servers match neither this host nor any domain controller in the domain. They may be a non-DC DNS server that holds the AD zones, or they may be an appliance or ISP resolver that does not.' `
+                    -Evidence (@($evidence) + "Not a DC: $(@($unknowns.Ip) -join ', ')" + "DC list:  $($dcSet.Source)") `
+                    -RootCause 'Configured DNS servers match neither this host nor any known domain controller. They may be a non-DC DNS server that holds the AD zones, or they may be an appliance or ISP resolver that does not.' `
                     -Impact 'If those hosts are not authoritative for the AD zones, locator lookups and secure dynamic registration from this DC fail.' `
                     -Remediation 'Point the DC DNS client at domain controllers that host the AD DNS zones. If a non-DC DNS server is authoritative for those zones by design, confirm it and treat this finding as expected.'
             }
@@ -237,7 +251,7 @@
                 $issues++
                 $findings += New-ADTFinding -Severity Info -Area DomainController -Target $dc.Name `
                     -Title "$($dc.Name) has $($unknowns.Count) DNS entry/entries that could not be classified" `
-                    -Evidence "$evidence | unclassified: $(@($unknowns.Ip) -join ', ') | DC list: $($dcSet.Source)" `
+                    -Evidence (@($evidence) + "Unclassified: $(@($unknowns.Ip) -join ', ')" + "DC list:      $($dcSet.Source)") `
                     -RootCause 'These DNS servers are neither this host nor a well-known public resolver, and the full DC list needed to tell whether they are domain controllers was not available on this run.' `
                     -Impact 'Treat this DC as unverified rather than healthy: a resolver that knows nothing about AD would look exactly the same here.' `
                     -Remediation 'Re-run without -Server, or from a host with the ActiveDirectory RSAT module, to classify these entries.'
@@ -249,7 +263,7 @@
                 $issues++
                 $findings += New-ADTFinding -Severity Low -Area DomainController -Target $dc.Name `
                     -Title "$($dc.Name) lists loopback as its preferred DNS server" `
-                    -Evidence (@($loopbackFirst.Summary) -join ' | ') `
+                    -Evidence @($loopbackFirst.Summary) `
                     -RootCause 'The loopback address is first in the DNS client list. The long-standing convention puts a partner DC (or this DC''s own static IP) first and leaves 127.0.0.1 last, reasoning that at boot the DNS service has not necessarily finished loading its AD-integrated zones, so an early self-query can fail where a partner would have answered. Guidance on this has shifted over the years and the practical effect on current Windows is small - treat it as a convention worth following rather than a defect.' `
                     -Impact 'Lookups in the first moments after a reboot may fail and retry, which tends to surface as registration warnings that clear on their own.' `
                     -Remediation 'Put a partner DC (or this DC''s own static IP) first and move 127.0.0.1 to the end of the list. Reasonable to waive if the current order is deliberate.'
@@ -278,12 +292,13 @@
             }
             # A single entry has nothing to fall back to. This is fine, but probably not intentional
             elseif ($hasPeers) {
-                $singles = @($views | Where-Object { $_.Entries.Count -eq 1 })
+                # IPv4 and IPv6 are separate rows of the same interface: the ::1 a DC promotion leaves behind is not a second interface without a fallback
+                $singles = @($views | Group-Object Index | Where-Object { @($_.Group | ForEach-Object { $_.Entries } | Where-Object { $_.Class -ne 'Default' }).Count -eq 1 } | ForEach-Object { $_.Group })
                 if ($singles.Count -gt 0) {
                     $issues++
                     $findings += New-ADTFinding -Severity Low -Area DomainController -Target $dc.Name `
                         -Title "$($dc.Name) has no alternate DNS server on $($singles.Count) interface(s)" `
-                        -Evidence (@($singles.Summary) -join ' | ') `
+                        -Evidence @($singles.Summary) `
                         -RootCause 'Only one DNS server is configured on this interface, so there is nothing to fall back to when it stops answering. Not a misconfiguration in itself - a working single entry resolves normally - but it leaves no margin.' `
                         -Impact 'A single DNS outage takes AD name resolution on this DC down with it until that server returns.' `
                         -Remediation 'Add a second domain controller as the alternate DNS server.'
