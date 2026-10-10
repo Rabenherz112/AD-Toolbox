@@ -16,7 +16,6 @@
     Synopsis          = 'Have each DC resolve a public name through every forwarder it is configured to use'
     Writes            = $false
     IncludeInFullTest = $true
-    Tags              = @('dns','forwarders','connectivity')
 
     Run = {
         param($Context)
@@ -31,11 +30,17 @@
         # Runs ON each DC: reads the LOCAL forwarder list, then resolves through each forwarder
         $probeOnDC = {
             param($probeName)
-            $report = [pscustomobject]@{ Forwarders = @(); Results = @(); Error = $null }
+            $report = [pscustomobject]@{ DnsService = $null; DnsModule = $false; Forwarders = @(); Results = @(); Error = $null }
+            # Tells "this DC is not a DNS server" apart from "its DNS server could not be read"
+            $svc = Get-Service -Name DNS -ErrorAction SilentlyContinue
+            if (-not $svc) { return $report }
+            $report.DnsService = [string]$svc.Status
+            # Checked directly: the import error that would otherwise say so is localized
+            $report.DnsModule  = [bool](Get-Module -ListAvailable -Name DnsServer)
             try {
                 if (-not (Get-Module -Name DnsServer)) { Import-Module DnsServer -ErrorAction Stop }
                 $forwarderConfig   = Get-DnsServerForwarder -ErrorAction Stop
-                $report.Forwarders = @($forwarderConfig.IPAddress | ForEach-Object { $_.IPAddressToString } | Where-Object { $_ })
+                $report.Forwarders = @($forwarderConfig.IPAddress | ForEach-Object { [string]$_ } | Where-Object { $_ })
                 $probeResults      = @()
                 foreach ($forwarderIp in $report.Forwarders) {
                     $timer = [System.Diagnostics.Stopwatch]::StartNew()
@@ -55,7 +60,8 @@
                 }
                 $report.Results = $probeResults
             } catch {
-                $report.Error = $_.Exception.Message
+                # The cause of a DnsServer error is only in its id ('WIN32 1722,Get-DnsServerZone')
+                $report.Error = "$($_.Exception.Message) [$($_.FullyQualifiedErrorId)]"
             }
             $report
         }
@@ -72,21 +78,34 @@
 
             # An unreachable DC is unchecked, not healthy
             if (-not $row -or -not $row.Success) {
+                $fail = Get-ADTRemoteFailure -Row $row -ComputerName $dc.HostName
                 $findings += New-ADTFinding -Severity Low -Area DNS -Target $dc.Name `
                     -Title "Forwarders on $($dc.Name) could not be checked" `
-                    -Evidence $(if ($row) { [string]$row.Error } else { 'No result row was produced for this DC.' }) `
-                    -RootCause 'The check runs on the DC over PowerShell remoting, and this DC could not be reached, so its forwarders were not tested at all.' `
+                    -Evidence $fail.Evidence `
+                    -RootCause $fail.RootCause `
                     -Impact 'Forwarder faults on this DC are invisible to this check - treat it as unverified, not healthy.' `
-                    -Remediation 'Enable PowerShell remoting to this DC (or run the toolkit from it), then re-run.'
+                    -Remediation $fail.Remediation
                 continue
             }
 
             $dcReport = $row.Result
+            if (-not $dcReport.DnsService) {
+                $findings += New-ADTFinding -Severity Info -Area DNS -Target $dc.Name `
+                    -Title "$($dc.Name) does not run the DNS Server role; forwarders not checked" `
+                    -Evidence @("Target:  $($dc.HostName)", 'Service: DNS is not installed') `
+                    -RootCause 'There is no DNS Server service on this DC, so it has no forwarders to test. That is a valid design when DNS is hosted elsewhere.' `
+                    -Remediation 'Nothing to do unless this DC is expected to serve DNS.'
+                continue
+            }
             if ($dcReport.Error) {
-                $kb = Get-ADTKnowledge -Message ([string]$dcReport.Error)
+                $probeFail = Get-ADTProbeFailure -Message ([string]$dcReport.Error) -ComputerName $dc.HostName `
+                    -Command 'Get-DnsServerForwarder' -Feature 'RSAT-DNS-Server' -ServiceName 'DNS' -ServiceStatus $dcReport.DnsService `
+                    -ModuleMissing:(-not $dcReport.DnsModule)
                 $findings += New-ADTFinding -Severity Low -Area DNS -Target $dc.Name `
-                    -Title "Could not read DNS forwarders on $($dc.Name)" -Evidence ([string]$dcReport.Error) `
-                    -RootCause "Reading the forwarder list on the DC failed: $($kb.RootCause)" -Remediation $kb.Fix
+                    -Title "Could not read DNS forwarders on $($dc.Name)" -Evidence $probeFail.Evidence `
+                    -RootCause $probeFail.RootCause `
+                    -Impact 'Forwarder faults on this DC are invisible to this check - treat it as unverified, not healthy.' `
+                    -Remediation $probeFail.Remediation
                 continue
             }
 
@@ -94,6 +113,7 @@
             if (-not $forwarderIps) {
                 $findings += New-ADTFinding -Severity Info -Area DNS -Target $dc.Name `
                     -Title "$($dc.Name) has no DNS forwarders configured" `
+                    -Evidence @("Target:     $($dc.HostName)", 'Forwarders: (none configured)') `
                     -RootCause 'No forwarders are set, so this server resolves external names through root hints.' `
                     -Remediation 'This may be intentional. If external resolution is expected via forwarders, configure them.'
                 continue
@@ -101,9 +121,10 @@
 
             $probeResults = @($dcReport.Results)
             $notResolving = @($probeResults | Where-Object { $_.Result -ne 'Resolved' })
-            $evidence     = (@($probeResults | ForEach-Object {
-                "$($_.IP)=$($_.Result) ($($_.ElapsedMs) ms)$(if ($_.Result -ne 'Resolved' -and $_.Detail) { " - $($_.Detail)" })"
-            }) -join ', ')
+            # One row per forwarder: a timeout, a refusal and an empty answer need different fixes
+            $evidence     = @($probeResults | ForEach-Object {
+                [pscustomobject]@{ Forwarder = $_.IP; Result = $_.Result; ElapsedMs = $_.ElapsedMs; Detail = $_.Detail }
+            })
 
             if ($notResolving.Count -eq 0) {
                 $findings += New-ADTFinding -Severity OK -Area DNS -Target $dc.Name `
@@ -113,6 +134,7 @@
 
             # Losing one of several forwarders only degrades resolution; losing them all breaks it
             $noneResolving = ($notResolving.Count -eq $forwarderIps.Count)
+
             $findings += New-ADTFinding -Severity $(if ($noneResolving) { 'High' } else { 'Medium' }) -Area DNS -Target $dc.Name `
                 -Title "$($dc.Name): $($notResolving.Count) of $($forwarderIps.Count) DNS forwarder(s) not resolving" `
                 -Evidence $evidence `
