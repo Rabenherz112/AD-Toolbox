@@ -38,7 +38,7 @@
                 $forwarderZones = @(Get-DnsServerZone -ErrorAction Stop | Where-Object { $_.ZoneType -eq 'Forwarder' })
                 $zoneReports = @()
                 foreach ($zone in $forwarderZones) {
-                    $targetIps   = @($zone.MasterServers | ForEach-Object { $_.IPAddressToString } | Where-Object { $_ })
+                    $targetIps   = @($zone.MasterServers | ForEach-Object { [string]$_ } | Where-Object { $_ })   # strings or IPAddress objects
                     $probeResults = @()
                     foreach ($targetIp in $targetIps) {
                         $timer = [System.Diagnostics.Stopwatch]::StartNew()
@@ -46,7 +46,8 @@
                             # SOA for the zone itself: proves the target actually serves this zone
                             $answers = @(Resolve-DnsName -Name $zone.ZoneName -Type SOA -Server $targetIp -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop)
                             $timer.Stop()
-                            $soa = @($answers | Where-Object { $_.Type -eq 'SOA' })
+                            # A server without the zone can answer with the SOA of a parent zone
+                            $soa = @($answers | Where-Object { $_.Type -eq 'SOA' -and ([string]$_.Name).TrimEnd('.') -eq ([string]$zone.ZoneName).TrimEnd('.') })
                             if ($soa.Count -gt 0) {
                                 $probeResults += [pscustomobject]@{ IP = $targetIp; Result = 'Resolved'; ElapsedMs = $timer.ElapsedMilliseconds; Detail = 'returned SOA' }
                             } else {
@@ -67,7 +68,8 @@
                 }
                 $report.Zones = $zoneReports
             } catch {
-                $report.Error = $_.Exception.Message
+                # The cause of a DnsServer error is only in its id ('WIN32 1722,Get-DnsServerZone')
+                $report.Error = "$($_.Exception.Message) [$($_.FullyQualifiedErrorId)]"
             }
             $report
         }
@@ -79,6 +81,7 @@
 
         $findings   = @()
         $checkedDCs = @()          # DCs whose conditional forwarders we actually read
+        $domainOf   = @{}          # checked DC -> its domain
         $zoneByName = @{}          # zone name -> list of per-DC reports, for the cross-DC view
         $listZones  = "Get-DnsServerZone | Where-Object ZoneType -eq Forwarder | Select-Object ZoneName, IsDsIntegrated, MasterServers"
 
@@ -120,6 +123,7 @@
             }
 
             $checkedDCs += $dc.Name
+            $domainOf[$dc.Name] = $dc.Domain
             foreach ($zoneReport in @($dcReport.Zones)) {
                 $name = [string]$zoneReport.ZoneName
                 if (-not $zoneByName.ContainsKey($name)) { $zoneByName[$name] = @() }
@@ -249,11 +253,16 @@
             }
 
             # An AD-integrated conditional forwarder should exist everywhere, a local one should not
-            $missingOn = @($checkedDCs | Where-Object { $_ -notin @($perDC.DC) })
+            $missingOn    = @($checkedDCs | Where-Object { $_ -notin @($perDC.DC) })
+            $dsIntegrated = @($perDC | Where-Object { $_.Report.DsIntegrated })
+            $scopes       = @($dsIntegrated | ForEach-Object { [string]$_.Report.Scope } | Where-Object { $_ } | Select-Object -Unique)
+            # Domain scope stops at the domain boundary, so with -Forest the other domains are not missing it
+            if ($scopes.Count -gt 0 -and @($scopes | Where-Object { $_ -notin 'Domain','Legacy' }).Count -eq 0) {
+                $holders   = @($dsIntegrated | ForEach-Object { $domainOf[$_.DC] })
+                $missingOn = @($missingOn | Where-Object { $domainOf[$_] -in $holders })
+            }
             if ($missingOn.Count -gt 0) {
-                $dsIntegrated = @($perDC | Where-Object { $_.Report.DsIntegrated })
                 if ($dsIntegrated.Count -gt 0) {
-                    $scopes = @($dsIntegrated | ForEach-Object { [string]$_.Report.Scope } | Where-Object { $_ } | Select-Object -Unique)
                     $findings += New-ADTFinding -Severity Medium -Area DNS -Target $zoneName `
                         -Title "AD-integrated conditional forwarder '$zoneName' is missing on $($missingOn.Count) DC(s)" `
                         -Evidence @(
