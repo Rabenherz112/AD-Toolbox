@@ -105,6 +105,8 @@
             IsComplete = (@($scopeSets | Where-Object { -not $_.IsComplete }).Count -eq 0)
             Source     = (@($scopeSets | ForEach-Object { $_.Source }) -join '; ')
         }
+        # An address may belong to a DC of a domain that could not be enumerated, so "not a DC" needs the list of every domain
+        $unlisted  = @($setByDomain.Keys | Where-Object { -not $setByDomain[$_].IsComplete } | Sort-Object)
         $knownDCs  = @($setByDomain.Values | ForEach-Object { $_.DomainControllers })
 
         # AD only reports IPv4Address, however AAAA is resolved too, so we need to check both
@@ -236,7 +238,7 @@
             }
 
             # If the DC list is incomplete, we can't tell if these are DCs or not
-            if ($unknowns.Count -gt 0 -and $dcSet.IsComplete) {
+            if ($unknowns.Count -gt 0 -and $unlisted.Count -eq 0) {
                 $preferred = @($unknowns | Where-Object { $_.Rank -eq 1 })
                 $issues++
                 $findings += New-ADTFinding -Severity $(if ($preferred.Count -gt 0) { 'High' } else { 'Medium' }) -Area DomainController -Target $dc.Name `
@@ -251,14 +253,16 @@
                 $issues++
                 $findings += New-ADTFinding -Severity Info -Area DomainController -Target $dc.Name `
                     -Title "$($dc.Name) has $($unknowns.Count) DNS entry/entries that could not be classified" `
-                    -Evidence (@($evidence) + "Unclassified: $(@($unknowns.Ip) -join ', ')" + "DC list:      $($dcSet.Source)") `
-                    -RootCause 'These DNS servers are neither this host nor a well-known public resolver, and the full DC list needed to tell whether they are domain controllers was not available on this run.' `
+                    -Evidence (@($evidence) + "Unclassified: $(@($unknowns.Ip) -join ', ')" + "DC list:      $($dcSet.Source)" + "No full list: $($unlisted -join ', ')") `
+                    -RootCause 'These DNS servers are neither this host nor a well-known public resolver, and the full DC list of every domain in the forest, needed to tell whether they are domain controllers, was not available on this run.' `
                     -Impact 'Treat this DC as unverified rather than healthy: a resolver that knows nothing about AD would look exactly the same here.' `
-                    -Remediation 'Re-run without -Server, or from a host with the ActiveDirectory RSAT module, to classify these entries.'
+                    -Remediation 'Re-run with -Forest and without -Server, or from a host with the ActiveDirectory RSAT module that can reach every domain, to classify these entries.'
             }
 
             # Order checks. Loopback resolves before the DNS service has finished loading its zones at boot, so it belongs last, not first
-            $loopbackFirst = @($views | Where-Object { $_.Entries[0].Class -eq 'Loopback' })
+            # The ::1 a DC promotion leaves on the IPv6 row does not count when the same interface has an IPv4 list, which is checked itself
+            $ipv4Ifaces    = @($views | Where-Object { @($_.Entries | Where-Object { $_.Ip -like '*.*' }).Count -gt 0 } | ForEach-Object { $_.Index })
+            $loopbackFirst = @($views | Where-Object { $_.Entries[0].Class -eq 'Loopback' -and -not ($_.Entries[0].Ip -eq '::1' -and $_.Index -in $ipv4Ifaces) })
             if ($loopbackFirst.Count -gt 0) {
                 $issues++
                 $findings += New-ADTFinding -Severity Low -Area DomainController -Target $dc.Name `
