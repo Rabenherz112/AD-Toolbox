@@ -30,13 +30,14 @@
         # Zones of the DNS service itself. TrustAnchors is an ordinary AD-integrated primary to Get-DnsServerZone, not an auto-created one
         $systemZones = @('TrustAnchors','RootHints','.')
 
-        # Collect Primary forward zones from each DC that runs DNS
+        # Collect Primary forward zones from each DC that runs DNS, and the names of the secondary copies
         $servers     = @()
         $notAnswered = @()   # not a DNS server, or unreachable - either way NOT compared, and the report has to say so
         foreach ($dc in $Context.DomainControllers) {
             try {
-                $zones = @(Get-DnsServerZone -ComputerName $dc.HostName -ErrorAction Stop | Where-Object { $_.ZoneType -eq 'Primary' -and -not $_.IsReverseLookupZone -and -not $_.IsAutoCreated -and $systemZones -notcontains $_.ZoneName })
-                $servers += [pscustomobject]@{ DC = $dc.Name; HostName = $dc.HostName; Domain = $dc.Domain; Zones = $zones }
+                $allZones = @(Get-DnsServerZone -ComputerName $dc.HostName -ErrorAction Stop)
+                $zones    = @($allZones | Where-Object { $_.ZoneType -eq 'Primary' -and -not $_.IsReverseLookupZone -and -not $_.IsAutoCreated -and $systemZones -notcontains $_.ZoneName })
+                $servers += [pscustomobject]@{ DC = $dc.Name; HostName = $dc.HostName; Domain = $dc.Domain; Zones = $zones; Secondary = @($allZones | Where-Object { $_.ZoneType -eq 'Secondary' } | ForEach-Object { $_.ZoneName }) }
             } catch {
                 $notAnswered += [pscustomobject]@{ DC = $dc.Name; Error = Get-ADTErrorText $_ }
             }
@@ -71,28 +72,40 @@
             $dsInst   = @($instances | Where-Object { $_.Zone.IsDsIntegrated })
             $fileInst = @($instances | Where-Object { -not $_.Zone.IsDsIntegrated })
 
-            # A domain-scoped zone only replicates to the DCs of its own domain, so with -Forest the other domains are not missing it
+            # A domain-scoped zone only replicates to the DCs of its own domain, so with -Forest the other domains are not missing it.
+            # A custom partition only replicates to the DCs enlisted in it, so absence elsewhere proves nothing
             $scopes   = @($dsInst | ForEach-Object { [string]$_.Zone.ReplicationScope } | Sort-Object -Unique)
             $expected = $servers.Count
-            if ($scopes.Count -gt 0 -and @($scopes | Where-Object { $_ -notin 'Domain','Legacy' }).Count -eq 0) {
-                $missing  = @($missing | Where-Object { $_.Domain -in @($dsInst.Domain) })
+            $notInCustom = @()
+            if ($scopes.Count -gt 0 -and @($scopes | Where-Object { $_ -notin 'Domain','Legacy','Custom' }).Count -eq 0) {
+                if ($scopes -contains 'Custom') { $notInCustom = $missing }
+                $holders  = @($dsInst | Where-Object { [string]$_.Zone.ReplicationScope -ne 'Custom' } | ForEach-Object { $_.Domain })
+                $missing  = @($missing | Where-Object { $_.Domain -in $holders })
                 $expected = $present.Count + $missing.Count
             }
 
             # Classify the zone BEFORE judging its absence elsewhere
             if ($fileInst.Count -gt 0 -and $dsInst.Count -eq 0) {
                 $hosts = (@($fileInst.DC) -join ', ')
+                $secondaries = @($missing | Where-Object { $_.Secondary -contains $zn })
+                $missing     = @($missing | Where-Object { $_.Secondary -notcontains $zn })
                 $copies = if ($fileInst.Count -gt 1) { " Each hosting server keeps its own independent copy, so they drift apart silently." } else { '' }
-                $findings += New-ADTFinding -Severity Medium -Area DNS -Target $zn `
+                # With secondaries the zone is served elsewhere too (classic primary/secondary design)
+                $findings += New-ADTFinding -Severity $(if ($secondaries.Count) { 'Low' } else { 'Medium' }) -Area DNS -Target $zn `
                     -Title "Zone '$zn' is a local file-based zone on $hosts" `
                     -Evidence @(
                         "Zone:           $zn (file-based primary)"
                         "Hosted on:      $hosts"
                         "Zone file:      $(@($fileInst | ForEach-Object { "$($_.DC)=$($_.Zone.ZoneFile)" }) -join ', ')"
+                        $(if ($secondaries.Count) { "Secondary on:   $(@($secondaries.DC) -join ', ')" })
                         "Not present on: $(if ($missing.Count) { (@($missing.DC) -join ', ') + ' (expected for a local zone)' } else { '-' })"
                     ) `
-                    -RootCause 'This is a standard (file-based) primary stored on the hosting server''s disk instead of in AD, so it exists only where it is hosted. Its absence on the other DNS servers is expected and is NOT an AD replication failure.' `
-                    -Impact ('The zone does not replicate: it is a single point of failure, clients querying any other DNS server cannot resolve the namespace, and it cannot enforce secure dynamic updates.' + $copies) `
+                    -RootCause 'This is a standard (file-based) primary stored on the hosting server''s disk instead of in AD, so AD does not replicate it. Its absence on other DNS servers is expected and is NOT an AD replication failure.' `
+                    -Impact ($(if ($secondaries.Count) {
+                        'The secondaries keep answering if the primary fails, but only through zone transfers: changes can be made on the primary alone, the secondaries expire if it stays away, and the zone cannot enforce secure dynamic updates.'
+                    } else {
+                        'The zone does not replicate: it is a single point of failure, clients querying any other DNS server cannot resolve the namespace, and it cannot enforce secure dynamic updates.'
+                    }) + $copies) `
                     -Remediation 'Convert the zone to AD-integrated so it replicates with AD and can enforce secure dynamic updates. If it is deliberately local, confirm that only clients pointed at the hosting server need it.'
             }
             elseif ($fileInst.Count -gt 0) {
@@ -123,6 +136,18 @@
                         Text     = 'Confirm the zone is AD-integrated with the right replication scope (Forest/Domain), then let AD replication converge or force it.'
                         ActionId = 'force-replication'
                     }
+            }
+
+            if ($fileInst.Count -eq 0 -and $notInCustom.Count -gt 0 -and $missing.Count -eq 0) {
+                $findings += New-ADTFinding -Severity Info -Area DNS -Target $zn `
+                    -Title "Zone '$zn' is in a custom partition and not on every DNS server" `
+                    -Evidence @(
+                        "Zone:           $zn (AD-integrated, custom scope)"
+                        "Present on:     $(@($dsInst | ForEach-Object { "$($_.DC) ($($_.Zone.DirectoryPartitionName))" }) -join ', ')"
+                        "Not present on: $(@($notInCustom.DC) -join ', ')"
+                    ) `
+                    -RootCause 'The zone is stored in a custom application partition, which only replicates to the DNS servers enlisted in it. This check does not read the enlistment, so it cannot tell a deliberate absence from a replication fault.' `
+                    -Remediation 'Nothing to do if these servers are not enlisted on purpose. Get-DnsServerDirectoryPartition on each server shows its enlistment.'
             }
 
             # Replication scope is an AD-integrated concept, so only compare those instances
