@@ -49,6 +49,14 @@ Clearer findings, usable evidence in every report, and fixes for things that qui
 - JSON reports contain the time as ISO 8601, also from PowerShell 5.1
 - Log lines are no longer lost when another program holds the log file for a moment
 - An `OutputPath` starting with `..` in the config is resolved correctly
+- `dns-dc-srv-record` no longer reports records as missing when the DNS server did not answer. All unanswered lookups are one Medium finding now
+- `dns-dc-srv-record` checks the locator records of every domain with `-Forest`, and reports a `_msdcs` CNAME that points to another host
+- `dns-configuration-hygiene` reads the zones of every DNS server, so insecure file-based zones and zones of the same name in two domains are no longer missed
+- `dns-configuration-hygiene` rates scavenging per domain with `-Forest`, reports DCs without the DNS Server role as Info, and no longer calls scavenging stalled before its first sweep
+- `dns-zone-sync` and `dns-conditional-forwarders` no longer report zones in a custom partition as missing on DCs outside of it
+- `dns-zone-sync` recognises secondary copies of a file-based zone
+- `dns-conditional-forwarders` no longer blames the network when the target servers answer but do not serve the zone
+- `dc-dns-client-settings` no longer calls a DNS server "not a DC" when the DC list of another domain in the forest is unavailable, and ignores the `::1` entry in the loopback order check when the interface has IPv4 DNS servers
 
 ### Other
 
