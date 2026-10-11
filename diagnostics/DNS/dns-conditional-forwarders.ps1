@@ -55,7 +55,10 @@
                             }
                         } catch {
                             $timer.Stop()
-                            $probeResults += [pscustomobject]@{ IP = $targetIp; Result = 'Failed'; ElapsedMs = $timer.ElapsedMilliseconds; Detail = $_.Exception.Message }
+                            # A DNS response code (server failure, no such name, refused, ...) is an answer: the path works, the target does not serve the zone
+                            $code = $_.Exception.NativeErrorCode
+                            $kind = if (($code -ge 9001 -and $code -le 9018) -or $code -eq 9501) { 'NoZoneData' } else { 'Failed' }
+                            $probeResults += [pscustomobject]@{ IP = $targetIp; Result = $kind; ElapsedMs = $timer.ElapsedMilliseconds; Detail = $_.Exception.Message }
                         }
                     }
                     $zoneReports += [pscustomobject]@{
@@ -138,16 +141,16 @@
                 -Evidence (@($checkedDCs) -join ', ')))
         }
 
-        # A DC that is dead for EVERY zone it forwards is one broken DC
+        # A DC that gets no answer for ANY zone it forwards is one broken DC. A target that answers without serving the zone proves the path works, so those stay findings of the zone
         $heldZonesByDC = @{}   # DC -> zones it forwards (that have targets configured)
-        $deadZonesByDC = @{}   # DC -> those zones where every target failed
+        $deadZonesByDC = @{}   # DC -> those zones where no target answered
         foreach ($name in $zoneByName.Keys) {
             foreach ($entry in @($zoneByName[$name])) {
                 $targets = @($entry.Report.Targets)
                 if ($targets.Count -eq 0) { continue }   # no-target zones are their own finding
                 if (-not $heldZonesByDC.ContainsKey($entry.DC)) { $heldZonesByDC[$entry.DC] = @() }
                 $heldZonesByDC[$entry.DC] += $name
-                if (@($entry.Report.Results | Where-Object { $_.Result -ne 'Resolved' }).Count -eq $targets.Count) {
+                if (@($entry.Report.Results | Where-Object { $_.Result -eq 'Failed' }).Count -eq $targets.Count) {
                     if (-not $deadZonesByDC.ContainsKey($entry.DC)) { $deadZonesByDC[$entry.DC] = @() }
                     $deadZonesByDC[$entry.DC] += $name
                 }
@@ -173,7 +176,7 @@
             $findings += New-ADTFinding -Severity $(if ($everywhere) { 'High' } else { 'Medium' }) -Area DNS -Target $deadDC `
                 -Title "$deadDC cannot resolve any of its $($deadZones.Count) conditionally forwarded zones" `
                 -Evidence $rows `
-                -RootCause "Every conditional forwarder on $deadDC failed for its own zone. When one DC fails for all of them, the cause is that DC's path to the target servers rather than the zones themselves." `
+                -RootCause "No target of any conditional forwarder on $deadDC answered. When one DC fails for all of them, the cause is that DC's path to the target servers rather than the zones themselves." `
                 -Impact $(if ($everywhere) {
                     'No DC can resolve any conditionally forwarded namespace - forwarding is broken domain-wide.'
                 } else {
@@ -247,7 +250,7 @@
                 $findings += New-ADTFinding -Severity Low -Area DNS -Target $zoneName `
                     -Title "Conditional forwarder '$zoneName' has unreachable target(s) from $(& $nameDCs @($degradedOnDC.DC))" `
                     -Evidence (& $resultRows $degradedOnDC) `
-                    -RootCause "Some of the servers '$zoneName' forwards to did not answer, but at least one still serves the zone." `
+                    -RootCause "Some of the servers '$zoneName' forwards to did not answer or do not serve it, but at least one still does." `
                     -Impact "Names under '$zoneName' still resolve, but every query that hits a dead target costs a timeout first, and the redundancy is gone." `
                     -Remediation 'Remove or replace the unreachable target servers on this conditional forwarder.'
             }
@@ -257,9 +260,23 @@
             $dsIntegrated = @($perDC | Where-Object { $_.Report.DsIntegrated })
             $scopes       = @($dsIntegrated | ForEach-Object { [string]$_.Report.Scope } | Where-Object { $_ } | Select-Object -Unique)
             # Domain scope stops at the domain boundary, so with -Forest the other domains are not missing it
-            if ($scopes.Count -gt 0 -and @($scopes | Where-Object { $_ -notin 'Domain','Legacy' }).Count -eq 0) {
-                $holders   = @($dsIntegrated | ForEach-Object { $domainOf[$_.DC] })
+            # A custom partition only reaches the DCs enlisted in it, so absence elsewhere proves nothing
+            $notInCustom = @()
+            if ($scopes.Count -gt 0 -and @($scopes | Where-Object { $_ -notin 'Domain','Legacy','Custom' }).Count -eq 0) {
+                if ($scopes -contains 'Custom') { $notInCustom = $missingOn }
+                $holders   = @($dsIntegrated | Where-Object { [string]$_.Report.Scope -ne 'Custom' } | ForEach-Object { $domainOf[$_.DC] })
                 $missingOn = @($missingOn | Where-Object { $domainOf[$_] -in $holders })
+            }
+            if ($notInCustom.Count -gt 0 -and $missingOn.Count -eq 0) {
+                $findings += New-ADTFinding -Severity Info -Area DNS -Target $zoneName `
+                    -Title "Conditional forwarder '$zoneName' is in a custom partition and not on every DC" `
+                    -Evidence @(
+                        "Zone:           $zoneName (AD-integrated, custom scope)"
+                        "Present on:     $(@($perDC.DC) -join ', ')"
+                        "Not present on: $(@($notInCustom) -join ', ')"
+                    ) `
+                    -RootCause 'The forwarder is stored in a custom application partition, which only replicates to the DNS servers enlisted in it. This check does not read the enlistment, so it cannot tell a deliberate absence from a replication fault.' `
+                    -Remediation 'Nothing to do if these DCs are not enlisted on purpose. Get-DnsServerDirectoryPartition on each DC shows its enlistment.'
             }
             if ($missingOn.Count -gt 0) {
                 if ($dsIntegrated.Count -gt 0) {
