@@ -21,12 +21,12 @@
 $script:ADTKnowledgeBase = @{
 
     '1256' = @{
-        Title     = 'The remote system is not available (RPC server too busy / offline)'
-        RootCause = 'The partner DC was unreachable for RPC at the time of the attempt (offline, busy, or blocked).'
+        Title     = 'The remote system is not available'
+        RootCause = 'This is a follow-up status, not the cause. The destination failed to bind to the source over RPC for one partition, which carries the real error. It then cancelled the requests it had queued for the other partitions of that source, and those show 1256.'
         Impact    = 'Inbound replication from that partner is delayed; data diverges until it recovers.'
-        Fix       = 'Confirm the partner DC is online and reachable; if it is decommissioned, clean up its metadata. Then re-trigger replication.'
+        Fix       = 'Look at the other links from the same source for the status that is not 1256 (repadmin /showrepl) and troubleshoot that one. If every link shows 1256, run repadmin /replicate for one partition: the status it returns is the real error.'
         Action    = $null
-        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-1256'
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-error-1256'
     }
     '1355' = @{
         Title     = 'The specified domain either does not exist or could not be contacted'
@@ -46,27 +46,27 @@ $script:ADTKnowledgeBase = @{
     }
     '8240' = @{
         Title     = 'There is no such object on the server'
-        RootCause = 'The directory object referenced by the operation does not exist on the target DC (may be a not-yet-replicated or already-deleted object).'
-        Impact    = 'The operation referencing that object fails.'
-        Fix       = 'Confirm the object exists and has replicated to the target; check replication latency for the partition.'
+        RootCause = 'Two situations. Either the DC cannot find a global catalog (event 1126 in the Directory Service log carries this code), or the destination cannot find its own copy of an object the source sent a change for: the object is a lingering object on the source, or the DC that held it was demoted before every partner had pulled it.'
+        Impact    = 'The operation that refers to the object fails. In replication, the partition does not replicate over that link.'
+        Fix       = 'For event 1126: check that a global catalog exists and can be found (nltest /dsgetdc:<domain> /gc /force). For a missing object: remove it as a lingering object with Microsoft''s Lingering Object Liquidator or with repadmin /removelingeringobjects (first with /advisory_mode). The linked article also describes keeping the objects through registry values, which it warns can spread errors in a large forest, and forcibly demoting the DC.'
         Action    = $null
-        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/'
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-error-8240'
     }
     '8451' = @{
         Title     = 'The replication operation encountered a database error'
-        RootCause = 'The NTDS database (ntds.dit) returned an error during replication - possible corruption or disk problem.'
+        RootCause = 'The directory database or one of its indexes reported an error. Microsoft names failing hardware (disk, controller, controller cache), outdated controller or disk firmware and drivers, a sudden power loss and lingering objects, and two rarer causes: the long-value ID counter at its limit and an invalid Exchange security descriptor.'
         Impact    = 'Replication stalls; the DC may need database repair or rebuild.'
-        Fix       = 'Check disk health and free space; review Directory Service events; consider an offline integrity check (ntdsutil), and in severe cases demote/repromote.'
+        Fix       = 'For a single occurrence Microsoft starts with an offline defragmentation of the database, and demotes and promotes the DC again if that does not help. If it comes back: check hardware, firmware and drivers, raise the NTDS diagnostic logging for replication, and run the ntdsutil integrity check and semantic database analysis. The linked article goes by the error value in the event.'
         Action    = $null
-        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8451'
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-error-8451'
     }
     '8453' = @{
         Title     = 'Replication access was denied'
-        RootCause = 'The destination DC was denied access to read changes - missing replication permissions, a broken secure channel, or removed "Replicating Directory Changes" rights.'
+        RootCause = 'The source refused to hand out changes because the requester lacks the replication rights on that partition. Microsoft lists: the computer account of the destination DC is missing the SERVER_TRUST_ACCOUNT or TRUSTED_FOR_DELEGATION flag in userAccountControl; the default replication permissions on the partition head were changed; for an RODC, adprep /rodcprep was not run or Enterprise Read-only Domain Controllers lacks the right. When a person started the replication by hand, it can also be that person who lacks the right, which does not affect scheduled replication.'
         Impact    = 'The partition does not replicate inbound; data diverges.'
-        Fix       = 'Verify the DC computer account, secure channel (nltest /sc_query), and that default replication permissions on the partition head are intact.'
-        Action    = $null   # repair-secure-channel action not shipped yet
-        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8453-replication-access-was-denied'
+        Fix       = 'Run dcdiag /test:CheckSecurityError on both DCs. Check userAccountControl of the destination DC account (a writable DC normally has 0x82000) and the replication permissions on the partition head (dsacls). For an RODC, run adprep /rodcprep.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8453'
     }
     '8456' = @{
         Title     = 'The source server is currently rejecting replication requests'
