@@ -50,6 +50,10 @@
       Get-ADTProbeFailure           explain an error the probe returned from the DC after connecting (missing module, stopped service)
       Get-ADTKnowledge              interpret an error code (-Code) or tool message (-Message, plus -Remoting for WinRM errors): .RootCause .Fix .Action
       Get-ADTDomainControllerSet    every DC of one domain: .DomainControllers .IsComplete .Source
+      Get-ADTReplicationNeighbor    inbound replication links of one DC over LDAP/RPC (no RSAT, no WinRM): .Success .Kind .Neighbors
+      Get-ADTReplicationReadFailure explain a failed Get-ADTReplicationNeighbor result: .Evidence .RootCause .Remediation
+      Get-ADTTombstoneLifetime      tombstone lifetime of the forest: .Days .IsDefault .Error
+      Get-ADTReplicationCursor      how current one DC is with every other DC (up-to-dateness vector): .Success .Kind .Cursors
       Invoke-ADTParallel            run a scriptblock over many items in a runspace pool
       Write-ADTLog                  -Level Debug|Info|Warn|Error|Success - to the log file, and to the console unless -Quiet
 
