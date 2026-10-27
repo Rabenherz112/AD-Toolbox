@@ -5,7 +5,8 @@
         "DiskFreePercentWarn": 15,
         "DiskFreePercentCrit": 7,
         "DiskFreeMBWarn": 5120,
-        "DiskFreeMBCrit": 2048
+        "DiskFreeMBCrit": 2048,
+        "ReplicationLatencyHours": 12
     },
     "CanaryContainer": null,
     "ExcludeModules": []

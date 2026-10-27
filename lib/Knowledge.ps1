@@ -6,7 +6,7 @@
     plain-English RootCause, a concrete Fix, the impact, a recommended remediation Action id,
     and a reference URL. Diagnostics call Get-ADTKnowledge instead of dumping raw error text,
     so every finding is actionable and the linked Action is correct per error code (e.g.
-    8457 -> remove lingering objects, 8614 -> NO auto-action, it would be destructive)
+    8524 -> re-register the DC's DNS records, 8614 -> NO auto-action, it would be destructive)
 
     Two lookup modes:
       -Code <n>      explicit numeric code (from repadmin etc.): matched exactly (should be the preferred method to use this module)
@@ -91,6 +91,144 @@ $script:ADTKnowledgeBase = @{
         Fix       = 'Do NOT force-enable replication blindly - that can resurrect deleted objects. Investigate lingering objects, then demote/repromote the DC or perform a careful recovery.'
         Action    = $null
         Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8614'
+    }
+
+    # More replication errors. Destination = the DC that pulls, source = the DC it pulls from
+    '5' = @{
+        Title     = 'Access is denied'
+        RootCause = 'The source DC refused the destination DC. Microsoft lists more than a dozen causes. The common ones are a machine account password or secure channel that is out of step, clocks more than five minutes apart, and an "Access this computer from the network" right that no longer includes Enterprise Domain Controllers. Others are security settings that differ between the two DCs (SMB signing, LM compatibility level, RestrictRemoteClients), a missing SPN, and a network or antivirus driver that damages packets.'
+        Impact    = 'The affected partitions do not replicate inbound; data diverges.'
+        Fix       = 'Compare the clocks of both DCs (w32tm /monitor), check the secure channel of the destination (nltest /sc_query) and the "Access this computer from the network" right on the source. The linked article goes through the other causes one by one.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replications-fail-with-error-5'
+    }
+    '1127' = @{
+        Title     = 'While accessing the hard disk, a disk operation failed even after retries'
+        RootCause = 'Active Directory could not write to its database or log files on one of the two DCs. Either software on that DC gets in the way - antivirus is the usual one - or the disk subsystem is at fault: controller, firmware, driver or the drives themselves.'
+        Impact    = 'Replication stalls, and the directory database on the affected DC is at risk.'
+        Fix       = 'Check that antivirus excludes the NTDS database and log folders. Check the System event log of both DCs for disk, controller and NTFS errors, and the Directory Service log for the Jet error that goes with it; the linked article maps each Jet error to an action.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-1127'
+    }
+    '1396' = @{
+        Title     = 'Logon failure: the target account name is incorrect'
+        RootCause = 'The KDC could not issue a usable ticket for the source DC under the name the destination asked for. Known causes: the service principal name of the source is not on the global catalog the KDC searches, the computer account of the source is missing there, or the SPN is registered on a different computer account. For an RODC a deleted krbtgt account of that RODC does the same.'
+        Impact    = 'The destination cannot authenticate to the source, so nothing replicates inbound from it.'
+        Fix       = 'Search the forest for the SPN of the source DC (setspn -Q, and setspn -X for duplicates) and check that the computer account of the source DC exists on the global catalogs. If it is missing there, fix replication of the domain partition that holds the account.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-error-1396'
+    }
+    '-2146893022' = @{
+        Title     = 'The target principal name is incorrect'
+        RootCause = 'The destination presented a Kerberos ticket the source DC could not accept. Most often the KDC that issued the ticket holds an old password of the source DC. Other causes are a name of the source that resolves to the wrong address, and a KDC that cannot find the domain of the SPN.'
+        Impact    = 'The destination cannot authenticate to the source, so nothing replicates inbound from it.'
+        Fix       = 'Check that the host name and the _msdcs CNAME of the source resolve to its real address. Then follow the linked article: disable the KDC service on the destination and restart it so that it gets its tickets from another DC, replicate from the source (repadmin /replicate), and enable the KDC again. If that does not help, reset the machine account password of the source with netdom resetpwd.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-2146893022'
+    }
+    '1753' = @{
+        Title     = 'There are no more endpoints available from the endpoint mapper'
+        RootCause = 'The destination reached an endpoint mapper on TCP 135, and that machine has no replication endpoint registered. Either the name of the source DC resolves to a host that is not that DC (a stale DNS, WINS or hosts entry), or the directory service on the source never started, failed to register, or stopped. A blocked port 135 does not cause this error.'
+        Impact    = 'Nothing replicates inbound from that source.'
+        Fix       = 'Resolve the source DC by host name and by its _msdcs CNAME and confirm both give its real address. On the source, check that Active Directory Domain Services is running and has finished starting.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-1753'
+    }
+    '1818' = @{
+        Title     = 'The remote procedure call was cancelled'
+        RootCause = 'The destination did not receive the changes within the RPC replication timeout (five minutes by default) and cancelled the call. Microsoft names packet loss on the link or in a network device, and network adapter driver problems. It shows most on slow links and while a DC is being promoted.'
+        Impact    = 'Changes from that source arrive late or not at all, most visibly large ones.'
+        Fix       = 'Check the link and the devices between the two DCs for packet loss and available bandwidth, and update the network adapter drivers of both DCs.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-1818'
+    }
+    '1908' = @{
+        Title     = 'Could not find the domain controller for this domain'
+        RootCause = 'The destination DC could not contact a KDC, or Kerberos on one of the DCs involved reports errors. The KDC in question can be the destination itself, the source, or a third DC.'
+        Impact    = 'The destination cannot authenticate, so nothing replicates inbound on the affected links.'
+        Fix       = 'Check that the KDC and Netlogon services run on the DC the destination finds (nltest /dsgetdc), that this DC advertises (dcdiag /test:Advertising), and that the clocks are within five minutes of each other.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/ad-replication-error-1908-not-find-domain-controller'
+    }
+    '8333' = @{
+        Title     = 'Directory object not found'
+        RootCause = 'Microsoft lists four causes: corruption of the directory database, lingering objects, conflict (CNF) objects, and third-party software that touches the directory, such as antivirus or a directory synchronisation product.'
+        Impact    = 'The partition does not replicate over that link while the object is in the way.'
+        Fix       = 'Check the Directory Service event log of both DCs for database errors (events 2108, 1084, 1168). Depending on what it shows: run a semantic database analysis in Directory Services Restore Mode, remove lingering objects, or clean up conflict objects.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8333'
+    }
+    '8418' = @{
+        Title     = 'The replication operation failed because of a schema mismatch between the servers involved'
+        RootCause = 'The two DCs do not hold the same schema. After a schema update that is normal and clears with the next replication cycle. If it lasts, another failure keeps the schema from replicating - the other links of these DCs show it - or the source DC has not reloaded its schema.'
+        Impact    = 'No partition replicates between the two DCs until their schema matches.'
+        Fix       = 'Wait one replication cycle after a schema update. If it stays, fix the other replication errors between the two DCs first and compare the schema version on both. Microsoft suggests restarting the source DC when its schema did not reload.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8418'
+    }
+    '8446' = @{
+        Title     = 'The replication operation failed to allocate memory'
+        RootCause = 'A DC could not allocate memory for replication: too little physical memory, a paging file that is too small, an exhausted kernel pool, or virtual memory used up by LSASS.'
+        Impact    = 'The affected partition does not replicate over that link.'
+        Fix       = 'Check free memory, the paging file size and the kernel pool usage on both DCs, and the memory use of lsass.exe.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8446'
+    }
+    '8452' = @{
+        Title     = 'The naming context is in the process of being removed or is not replicated from the specified server'
+        RootCause = 'The source and the destination disagree about the replication topology. That is usually temporary while the topology changes: a DC or a partition is added or removed, a bridgehead or a site link changes. It stays when other replication failures keep the change from reaching both DCs.'
+        Impact    = 'Usually none: the link is being built or taken down.'
+        Fix       = 'Wait for replication to carry the topology change to both DCs, and do not run repadmin /syncall until then. If it stays, fix the other replication errors on the path between the two DCs.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8452'
+    }
+    '8464' = @{
+        Title     = 'Synchronization attempt failed'
+        RootCause = 'An attribute was added to the set the global catalog keeps, so this global catalog fetches it for every object of that domain. Until that is finished the link reports this status. It is normal, and takes longer over slow links or while other replication fails.'
+        Impact    = 'None while it completes; the global catalog copy of that domain is being filled.'
+        Fix       = 'Nothing to do unless it lasts longer than about a week. Then look for other replication errors on the way to a DC of the domain concerned.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8464'
+    }
+    '8477' = @{
+        Title     = 'The replication request has been posted; waiting for reply'
+        RootCause = 'Replication from this partner is in progress: the request was sent and the answer has not arrived yet. This is a status, not a failure.'
+        Impact    = 'None while it completes.'
+        Fix       = 'Check again later. If the same link shows this for an extended period, look at the destination DC: memory, network, a high rate of changes, very large groups or a recent schema change.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8477'
+    }
+    '8524' = @{
+        Title     = 'The DSA operation is unable to proceed because of a DNS lookup failure'
+        RootCause = 'The destination DC could not resolve the name of the source DC. Replication looks the source up by its GUID-based CNAME under _msdcs in the forest root zone and then by its host record. One of them is missing or stale, the destination asks a DNS server that does not hold the zone or reaches it through a broken forwarder or delegation, or the source DC no longer exists and was never removed from the directory.'
+        Impact    = 'Nothing replicates inbound from that source until its name resolves.'
+        Fix       = 'On the destination, resolve the _msdcs CNAME and the host name of the source DC. If a record is missing, re-register the DNS records of the source DC; if the destination cannot see the zone, correct its DNS client settings. If the source DC is gone for good, clean up its metadata instead.'
+        Action    = 'register-dc-dns'
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8524'
+    }
+    '8545' = @{
+        Title     = 'Replication update could not be applied'
+        RootCause = 'The object was moved to another domain of the forest, and the destination has not learned of its new partition yet, so the update refers to an object that is still in the old partition there. Microsoft documents this for Windows Server 2012 and earlier.'
+        Impact    = 'The partition does not replicate over that link until the object can be applied.'
+        Fix       = 'Follow the linked article: remove the read-only copy of the old partition from the destination (repadmin /unhost), let it replicate, and add the partition back.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-error-8545'
+    }
+    '8589' = @{
+        Title     = 'The DS cannot derive a service principal name (SPN) with which to mutually authenticate the target server'
+        RootCause = 'The destination could not build the service principal name of the source, because the serverReference attribute on the server object of the source is missing or wrong. That usually follows a DC that was forcibly removed and promoted again before the removal had replicated everywhere, or a DC that was renamed.'
+        Impact    = 'The destination cannot authenticate to the source, so nothing replicates inbound from it.'
+        Fix       = 'Set serverReference on the server object of the source DC (under its site in the Configuration partition) to the distinguished name of its computer account.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8589'
+    }
+    '8606' = @{
+        Title     = 'Insufficient attributes were given to create an object'
+        RootCause = 'The source DC sent a change for an object the destination has already deleted and garbage-collected: a lingering object on the source. The destination refuses it because strict replication consistency is on. Some lingering objects clear by themselves at the next garbage collection, the others have to be removed.'
+        Impact    = 'The partition does not replicate from that source until the lingering objects are gone.'
+        Fix       = 'Remove the lingering objects from the source with Microsoft''s Lingering Object Liquidator, or with repadmin /removelingeringobjects (first with /advisory_mode, which only reports). With loose replication consistency the destination takes the object back in instead, which also brings deleted accounts back.'
+        Action    = $null
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8606'
     }
 
     # PowerShell remoting / WinRM. Reached only through the signature table below (the keys
