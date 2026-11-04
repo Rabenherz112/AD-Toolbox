@@ -54,6 +54,13 @@
       Get-ADTReplicationReadFailure explain a failed Get-ADTReplicationNeighbor result: .Evidence .RootCause .Remediation
       Get-ADTTombstoneLifetime      tombstone lifetime of the forest: .Days .IsDefault .Error
       Get-ADTReplicationCursor      how current one DC is with every other DC (up-to-dateness vector): .Success .Kind .Cursors
+      Get-ADTDirectoryObject        LDAP search in a partition on the first DC that answers (no RSAT): .Success .Server .Objects .Error
+      Get-ADTSiteTopology           sites, NTDS Settings, connections, site links and subnets from CN=Sites: .Dsas .Connections ...
+      Get-ADTDcState                registry values and WMI rows of one DC over DCOM (no WinRM): .Success .Kind .Registry .Query
+      Get-ADTDcEvent                events of one log of one DC by ID: .Success .Kind .Events (Id, Count, Newest, Oldest, Message)
+      Get-ADTSysvolGpo              policy folders and GPT.INI versions in SYSVOL of one DC: .Success .Kind .Folders
+      Get-ADTDcReadFailure          explain a failed Get-ADTDcState, Get-ADTDcEvent or Get-ADTSysvolGpo result: .Evidence .RootCause .Remediation
+      Get-ADTThreshold              a number from Thresholds in config\config.json, or the default
       Invoke-ADTParallel            run a scriptblock over many items in a runspace pool
       Write-ADTLog                  -Level Debug|Info|Warn|Error|Success - to the log file, and to the console unless -Quiet
 
