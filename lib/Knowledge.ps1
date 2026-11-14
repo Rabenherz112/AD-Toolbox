@@ -70,19 +70,19 @@ $script:ADTKnowledgeBase = @{
     }
     '8456' = @{
         Title     = 'The source server is currently rejecting replication requests'
-        RootCause = 'Replication has been administratively or automatically disabled on the source DC (e.g. DISABLE_OUTBOUND_REPL, or it is in a recovery/quarantine state).'
+        RootCause = 'Replication is switched off on the source DC. The operating system does this by itself after a USN rollback (event 2103), when the disk is full (event 1393), or for a corrupt up-to-dateness vector (event 2881). It then also sets "Dsa Not Writable" in the registry and pauses Netlogon. Otherwise somebody disabled replication in the server options, which repadmin /options shows.'
         Impact    = 'No changes flow from this source until replication is re-enabled.'
-        Fix       = 'Check repadmin /options for DISABLE_OUTBOUND_REPL and the DC health; re-enable replication only after confirming the DC is healthy (NOT for an 8614-quarantined DC).'
+        Fix       = 'On the source, read "Dsa Not Writable" under HKLM\SYSTEM\CurrentControlSet\Services\NTDS\Parameters and look for events 2103, 1393 and 2881 in the Directory Service log. Value 2 or event 1393: free disk space. Value 4 or event 2103: follow Microsoft''s USN rollback recovery, do not simply switch replication back on. Value 8: demote the DC and promote it again. A nonzero value alone does not prove a USN rollback.'
         Action    = $null
-        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/'
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8456-8457'
     }
     '8457' = @{
         Title     = 'The destination server is currently rejecting replication requests'
-        RootCause = 'Inbound replication has been disabled on the destination DC (DISABLE_INBOUND_REPL) or it is recovering.'
-        Impact    = 'The destination DC does not receive changes until re-enabled.'
-        Fix       = 'Check repadmin /options for DISABLE_INBOUND_REPL; re-enable once the DC is confirmed healthy.'
+        RootCause = 'Replication is switched off on the destination DC. The operating system does this by itself after a USN rollback (event 2103), when the disk is full (event 1393), or for a corrupt up-to-dateness vector (event 2881). It then also sets "Dsa Not Writable" in the registry and pauses Netlogon. Otherwise somebody disabled replication in the server options, which repadmin /options shows.'
+        Impact    = 'The destination DC does not receive changes until replication is re-enabled.'
+        Fix       = 'On the destination, read "Dsa Not Writable" under HKLM\SYSTEM\CurrentControlSet\Services\NTDS\Parameters and look for events 2103, 1393 and 2881 in the Directory Service log. Value 2 or event 1393: free disk space. Value 4 or event 2103: follow Microsoft''s USN rollback recovery, do not simply switch replication back on. Value 8: demote the DC and promote it again. A nonzero value alone does not prove a USN rollback.'
         Action    = $null
-        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/'
+        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8456-8457'
     }
     '8614' = @{
         Title     = 'The directory service cannot replicate because the time since the last replication exceeds the tombstone lifetime'
