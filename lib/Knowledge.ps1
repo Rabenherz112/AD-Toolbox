@@ -440,3 +440,97 @@ function Get-ADTKnowledge {
         Known     = $false
     }
 }
+
+# Events that the replication checks look for. Severity is what one occurrence means for the DC that logged it
+$script:ADTEventKnowledge = @(
+    @{ Log = 'Directory Service'; Id = 2095; Severity = 'Critical'
+       Title     = 'a USN rollback was detected'
+       RootCause = 'Replication met update numbers that had already been acknowledged: the database of a DC was rolled back by a method Windows does not support, typically a virtual machine snapshot or an image restore. The event names the DC.'
+       Impact    = 'The rolled-back DC counts as up to date although it lacks changes, so the DCs diverge and no replication error shows it.'
+       Fix       = 'Microsoft: if the restore was not intended, forcibly demote the rolled-back DC, clean up its metadata and promote it again, or restore a system state backup taken before the rollback. Do not edit ''Dsa Not Writable'' by hand.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/detect-and-recover-from-usn-rollback' }
+    @{ Log = 'Directory Service'; Id = 2103; Severity = 'Critical'
+       Title     = 'the database was restored by an unsupported method and replication was switched off'
+       RootCause = 'Windows found that the directory database of this DC was rolled back by a method it does not support (USN rollback) and disabled inbound and outbound replication on it.'
+       Impact    = 'This DC neither sends nor receives changes.'
+       Fix       = 'Microsoft: if the restore was not intended, forcibly demote the rolled-back DC, clean up its metadata and promote it again, or restore a system state backup taken before the rollback. Do not edit ''Dsa Not Writable'' by hand.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8456-8457' }
+    @{ Log = 'Directory Service'; Id = 2042; Severity = 'Critical'
+       Title     = 'a source has not replicated for longer than the tombstone lifetime'
+       RootCause = 'It has been longer than the tombstone lifetime since this DC replicated with the source the event names, so this DC stopped replicating with it.'
+       Impact    = 'One of the two DCs can hold objects the other has deleted and forgotten (lingering objects).'
+       Fix       = 'Decide which of the two DCs is out of date and demote or reinstall it, or remove the lingering objects (repadmin /removelingeringobjects, first with /advisory_mode). Only after that allow replication once with repadmin /regkey <DC> +allowDivergent, and reset it with -allowDivergent.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-event-id-2042' }
+    @{ Log = 'Directory Service'; Id = 1988; Severity = 'High'
+       Title     = 'a lingering object was found and replication of the partition is blocked'
+       RootCause = 'A source sent a change for an object this DC has already deleted and forgotten. Strict replication consistency is enabled, so this DC stopped replicating that partition from that source.'
+       Impact    = 'The partition does not replicate from that source until the lingering objects are removed.'
+       Fix       = 'Remove the lingering objects on the source the event names: Microsoft''s Lingering Object Liquidator, or repadmin /removelingeringobjects, first with /advisory_mode.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-event-id-1388-1988' }
+    @{ Log = 'Directory Service'; Id = 1388; Severity = 'High'
+       Title     = 'a lingering object was replicated in and created again'
+       RootCause = 'A source sent a change for an object this DC had already deleted and forgotten. Strict replication consistency is not enabled on this DC, so it fetched the whole object and created it again.'
+       Impact    = 'An object that was deleted is back in the directory and replicates onward.'
+       Fix       = 'Decide whether the object the event names should exist. Microsoft states that the Lingering Object Liquidator and repadmin cannot remove it in this case; the linked article has the procedure. Then enable strict replication consistency (repadmin /regkey <DC> +strict).'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-event-id-1388-1988' }
+    @{ Log = 'Directory Service'; Id = 2881; Severity = 'High'
+       Title     = 'a corrupt up-to-dateness vector was found and replication was switched off'
+       RootCause = 'Windows found a corrupt up-to-dateness vector on this DC and disabled replication on it.'
+       Impact    = 'This DC neither sends nor receives changes.'
+       Fix       = 'Microsoft: demote the DC and promote it again.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8456-8457' }
+    @{ Log = 'Directory Service'; Id = 1393; Severity = 'High'
+       Title     = 'directory updates fail because the disk is full'
+       RootCause = 'The volume that holds the directory database or its logs ran out of space, and Windows disabled replication on this DC.'
+       Impact    = 'This DC neither sends nor receives changes.'
+       Fix       = 'Free space on the volumes of ntds.dit and its log files, then check Dsa Not Writable and whether replication is back on.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8456-8457' }
+    @{ Log = 'Directory Service'; Id = 1311; Severity = 'Medium'
+       Title     = 'the KCC cannot build a replication topology that reaches every site'
+       RootCause = 'The KCC found that the site links do not connect all sites, or that DCs it needs cannot be replicated with. Microsoft lists: a site that is in no site link, site links that do not connect to each other, preferred bridgehead servers that are offline, and replication failures.'
+       Impact    = 'Some sites do not receive changes from the others.'
+       Fix       = 'Check that every site is in a site link and that the links connect all sites, remove preferred bridgehead servers, and resolve the replication failures the other checks report.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/troubleshoot-event-id-1311-messages' }
+    @{ Log = 'Directory Service'; Id = 1865; Severity = 'Medium'
+       Title     = 'the KCC cannot reach one or more sites'
+       RootCause = 'Logged on the DC that generates the inter-site topology while it finds no path to the sites the event lists, most often because the DCs of the sites cannot connect to each other, for example through blocked ports.'
+       Impact    = 'The listed sites do not receive changes from this site.'
+       Fix       = 'Test the connection to the bridgehead servers of the listed sites (portqry) and open the ports replication needs.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-not-work-event-1865' }
+    @{ Log = 'Directory Service'; Id = 1925; Severity = 'Medium'
+       Title     = 'a replication link could not be established'
+       RootCause = 'The KCC tried to set up a replication link for a writable partition and failed. The event text carries the error, commonly 1722 (the RPC server is unavailable).'
+       Impact    = 'The partition does not replicate over that link.'
+       Fix       = 'Read the error code in the event and follow it. For 1722: check that the name of the source resolves and that the RPC ports between the two DCs are open.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-1722-rpc-server-unavailable' }
+    @{ Log = 'Directory Service'; Id = 2087; Severity = 'Medium'
+       Title     = 'the name of a source DC could not be resolved'
+       RootCause = 'This DC could not resolve the DNS name of a source DC to an address, so replication from that source failed.'
+       Impact    = 'Changes from that source do not arrive directly.'
+       Fix       = 'If the source DC no longer exists, clean up its metadata. If it does, test DNS (dcdiag /test:dns) and re-register its records.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-event-id-2087' }
+    @{ Log = 'DFS Replication'; Id = 4012; Severity = 'High'
+       Title     = 'SYSVOL replication stopped because the DC was disconnected for too long'
+       RootCause = 'DFS Replication stopped replicating the folder because this DC had no contact with its partners for longer than MaxOfflineTimeInDays (60 by default).'
+       Impact    = 'SYSVOL on this DC no longer changes: Group Policy and scripts served from it stay at the old state.'
+       Fix       = 'Synchronise SYSVOL on this DC non-authoritatively: set msDFSR-Enabled to FALSE on its SYSVOL subscription object, replicate the directory, run dfsrdiag pollad, then set it back to TRUE. Authoritative only when every DC of the domain is in this state.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/group-policy/force-authoritative-non-authoritative-synchronization' }
+    @{ Log = 'DFS Replication'; Id = 2213; Severity = 'Medium'
+       Title     = 'DFS Replication stopped after an unclean shutdown and waits for a manual resume'
+       RootCause = 'The DFS Replication database of a volume was not shut down cleanly. Replication on that volume stays stopped until somebody resumes it, and no later event 2214 reports that the recovery finished.'
+       Impact    = 'SYSVOL on this DC does not replicate until replication is resumed.'
+       Fix       = 'Back up the replicated folders, then run the resume command from the event text (ResumeReplication of DfsrVolumeConfig). To let DFS Replication recover by itself in future, set StopReplicationOnAutoRecovery to 0.'
+       Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/networking/dfsr-event-id-2213' }
+)
+
+function Get-ADTEventKnowledge {
+    <# The known events of one log (all logs without -LogName), or the one event with -Id: Log / Id / Severity / Title / RootCause / Impact / Fix / Url, and Action where an action fixes it #>
+    [CmdletBinding()]
+    param(
+        [string]$LogName,
+        [int]$Id
+    )
+
+    $entries = @($script:ADTEventKnowledge | Where-Object { (-not $LogName -or $_.Log -eq $LogName) -and (-not $Id -or $_.Id -eq $Id) })
+    foreach ($entry in $entries) { $row = @{ Action = $null }; foreach ($key in $entry.Keys) { $row[$key] = $entry[$key] }; [pscustomobject]$row }
+}

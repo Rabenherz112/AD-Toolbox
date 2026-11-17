@@ -6,7 +6,8 @@
         "DiskFreePercentCrit": 7,
         "DiskFreeMBWarn": 5120,
         "DiskFreeMBCrit": 2048,
-        "ReplicationLatencyHours": 12
+        "ReplicationLatencyHours": 12,
+        "ReplicationEventDays": 7
     },
     "CanaryContainer": null,
     "ExcludeModules": []

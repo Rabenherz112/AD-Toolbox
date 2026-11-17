@@ -60,6 +60,7 @@
       Get-ADTDcEvent                events of one log of one DC by ID: .Success .Kind .Events (Id, Count, Newest, Oldest, Message)
       Get-ADTSysvolGpo              policy folders and GPT.INI versions in SYSVOL of one DC: .Success .Kind .Folders
       Get-ADTDcReadFailure          explain a failed Get-ADTDcState, Get-ADTDcEvent or Get-ADTSysvolGpo result: .Evidence .RootCause .Remediation
+      Get-ADTEventKnowledge         what a replication event means (-LogName, -Id): .Severity .Title .RootCause .Fix .Url .Action
       Get-ADTThreshold              a number from Thresholds in config\config.json, or the default
       Invoke-ADTParallel            run a scriptblock over many items in a runspace pool
       Write-ADTLog                  -Level Debug|Info|Warn|Error|Success - to the log file, and to the console unless -Quiet
