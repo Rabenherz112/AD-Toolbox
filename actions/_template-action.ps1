@@ -9,6 +9,12 @@
 
     How the engine treats an action (lib/Invoke.ps1, lib/Confirm.ps1)
       * Everything in diagnostics/_template-diagnostic.ps1 about loading, $Context, the helpers and New-ADTFinding applies here too
+      * To change something on a DC without WinRM use lib/DcWrite.ps1. Each returns .Success .Kind .Error and never throws:
+          Select-ADTTargetDc            the discovered DC(s) that $Target names
+          Set-ADTDcRegistryValue        one DWORD value under HKLM, over DCOM
+          Invoke-ADTDcMethod            a static WMI method, over DCOM: .Value is its return value
+          Set-ADTDirectoryAttribute     one attribute of one object, over LDAP on that DC
+          Get-ADTDcEventMark / Wait-ADTDcEvent   take a mark before the change, then wait for the event that confirms it
       * Before Run is called the engine asks for confirmation according to RiskLevel, and Run is only called once that passed. Run itself never asks
       * An action is started three ways, and $Target is filled differently in each: CLI, Actions menu, and After a report the menu offers a finding's Remediation.ActionId
       * -Server also narrows $Context.DomainControllers to that DC
