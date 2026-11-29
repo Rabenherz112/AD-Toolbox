@@ -113,7 +113,8 @@
                 -RootCause "With the value 1 a DC refuses a change to an object it has already deleted and forgotten, and stops replicating that partition from that source (event 1988). With 0 it fetches the whole object and creates it again (event 1388), which spreads a deleted object through the forest. Microsoft recommends 1 on all DCs and does not document what a missing value means, so a DC without the value is listed here as well." `
                 -Impact 'A DC that was offline for longer than the tombstone lifetime can bring deleted objects back on the DCs listed as disabled or not set.' `
                 -Remediation @{
-                    Text      = "Enable it with 'repadmin /regkey <DC> +strict' ('*' instead of the name for all DCs). If events 1388 or 1988 exist, remove the lingering objects first."
+                    Text      = "Enable it with the action 'enable-strict-replication', or with 'repadmin /regkey <DC> +strict' ('*' instead of the name for all DCs). If events 1388 or 1988 exist, remove the lingering objects first."
+                    ActionId  = 'enable-strict-replication'
                     Reference = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-event-id-1388-1988'
                 }
         }
