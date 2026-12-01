@@ -226,8 +226,8 @@ $script:ADTKnowledgeBase = @{
         Title     = 'Insufficient attributes were given to create an object'
         RootCause = 'The source DC sent a change for an object the destination has already deleted and garbage-collected: a lingering object on the source. The destination refuses it because strict replication consistency is on. Some lingering objects clear by themselves at the next garbage collection, the others have to be removed.'
         Impact    = 'The partition does not replicate from that source until the lingering objects are gone.'
-        Fix       = 'Remove the lingering objects from the source with Microsoft''s Lingering Object Liquidator, or with repadmin /removelingeringobjects (first with /advisory_mode, which only reports). With loose replication consistency the destination takes the object back in instead, which also brings deleted accounts back.'
-        Action    = $null
+        Fix       = 'Remove the lingering objects from the source with Microsoft''s Lingering Object Liquidator, or with repadmin /removelingeringobjects (first with /advisory_mode, which only reports; the action find-lingering-objects runs that scan for one DC). With loose replication consistency the destination takes the object back in instead, which also brings deleted accounts back.'
+        Action    = 'find-lingering-objects'
         Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/replication-error-8606'
     }
 
@@ -466,6 +466,7 @@ $script:ADTEventKnowledge = @(
        RootCause = 'A source sent a change for an object this DC has already deleted and forgotten. Strict replication consistency is enabled, so this DC stopped replicating that partition from that source.'
        Impact    = 'The partition does not replicate from that source until the lingering objects are removed.'
        Fix       = 'Remove the lingering objects on the source the event names: Microsoft''s Lingering Object Liquidator, or repadmin /removelingeringobjects, first with /advisory_mode.'
+       Action    = 'find-lingering-objects'
        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/active-directory/active-directory-replication-event-id-1388-1988' }
     @{ Log = 'Directory Service'; Id = 1388; Severity = 'High'
        Title     = 'a lingering object was replicated in and created again'
