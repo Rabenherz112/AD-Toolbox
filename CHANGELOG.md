@@ -4,7 +4,67 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [unreleased]
 
-Clearer findings, usable evidence in every report, and fixes for things that quietly did the wrong thing.
+I have a replication joke, but not every DC will get it at the same time.
+
+### New diagnostics
+
+#### Replication Partner Status
+
+Reads the inbound replication links of every DC and reports the failing ones, with the error explained and the fault placed on the destination, the source or the pair.
+
+#### Replication State of Each DC
+
+Reports a DC on which replication is switched off, by Windows itself (`Dsa Not Writable`) or in its options, and DCs without strict replication consistency.
+
+#### Replication Convergence
+
+Shows from the up-to-dateness vectors how current every DC is with the changes of every other DC, through any number of hops and without writing to the directory.
+
+#### Replication Topology
+
+Checks what the KCC builds replication from: topology generation switched off in a site, sites without a site link, manual or disabled connections, preferred bridgehead servers and subnets without a site.
+
+#### Leftovers of Removed Domain Controllers
+
+Finds what a DC leaves behind when it is removed without cleanup: FSMO roles that still point at it, NTDS Settings that no longer resolve, connections that pull from it and empty server objects.
+
+#### Replication Warning Events
+
+Looks in the Directory Service and DFS Replication logs of every DC for 13 events that announce serious trouble, such as USN rollback, lingering objects or stopped SYSVOL replication.
+
+#### SYSVOL Replication State
+
+Checks on each DC that SYSVOL and NETLOGON are shared, that the DFS Replication service runs, and that DFSR replicates the SYSVOL folder and is not waiting for a manual resume.
+
+#### Group Policy Consistency
+
+Compares every Group Policy object in the directory with its folder in SYSVOL on each DC, and the DCs of a domain with each other.
+
+### New actions
+
+#### Enable Strict Replication Consistency *(Disruptive)*
+
+Sets `Strict Replication Consistency` to 1 on the DCs in scope, and leaves out a DC that logged event 1388, because lingering objects have to be removed first.
+
+#### Re-synchronise SYSVOL of One DC *(HighRisk)*
+
+Performs Microsoft's non-authoritative SYSVOL synchronisation on one named DC, after checking that another writable DC of the domain has a healthy SYSVOL.
+
+#### Find Lingering Objects on One DC *(LowImpact)*
+
+Compares every partition of one DC with a reference DC via `repadmin /removelingeringobjects /advisory_mode` and reports the count per partition, without removing anything.
+
+### Engine
+
+- Addition of `Get-ADTReplicationNeighbor`, `Get-ADTReplicationReadFailure` and `Get-ADTTombstoneLifetime` (`lib/Replication.ps1`) to read replication state without the ActiveDirectory module
+- 17 more replication error codes in the knowledge base (5, 1127, 1396, 1753, 1818, 1908, 8333, 8418, 8446, 8452, 8464, 8477, 8524, 8545, 8589, 8606, -2146893022)
+- The knowledge base entries for 1256, 8240, 8451, 8453, 8456 and 8457 now follow Microsoft's articles and link the article of each code
+- Addition of `lib/DcRead.ps1`: `Get-ADTDirectoryObject` and `Get-ADTSiteTopology` (LDAP), `Get-ADTDcState` (registry and WMI over DCOM), `Get-ADTDcEvent` (remote event log), `Get-ADTSysvolGpo` (SYSVOL over SMB) and `Get-ADTDcReadFailure`, plus `Get-ADTReplicationCursor` and `Get-ADTEventKnowledge`
+- New setting `Thresholds.ReplicationEventDays` (default 7)
+- Addition of `lib/DcWrite.ps1`: `Set-ADTDcRegistryValue` and `Invoke-ADTDcMethod` (DCOM), `Set-ADTDirectoryAttribute` (LDAP), `Get-ADTDcEventData`, `Get-ADTDcEventMark` and `Wait-ADTDcEvent` (wait for the event that confirms a change), and `Select-ADTTargetDc`
+- `Get-ADTSiteTopology` also returns the GUID and the computer account of each DC; `Get-ADTDirectoryObject` takes `-SearchBase`
+- The findings for missing strict replication, SYSVOL in the error state, event 4012, event 1988 and error 8606 now name the action that deals with them
+- New setting `Thresholds.SysvolSyncWaitMinutes` (default 10)
 
 ### Fixes
 
