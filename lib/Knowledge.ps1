@@ -514,7 +514,8 @@ $script:ADTEventKnowledge = @(
        Title     = 'SYSVOL replication stopped because the DC was disconnected for too long'
        RootCause = 'DFS Replication stopped replicating the folder because this DC had no contact with its partners for longer than MaxOfflineTimeInDays (60 by default).'
        Impact    = 'SYSVOL on this DC no longer changes: Group Policy and scripts served from it stay at the old state.'
-       Fix       = 'Synchronise SYSVOL on this DC non-authoritatively: set msDFSR-Enabled to FALSE on its SYSVOL subscription object, replicate the directory, run dfsrdiag pollad, then set it back to TRUE. Authoritative only when every DC of the domain is in this state.'
+       Fix       = 'Synchronise SYSVOL on this DC non-authoritatively (action sysvol-nonauthoritative-sync): set msDFSR-Enabled to FALSE on its SYSVOL subscription object, replicate the directory, run dfsrdiag pollad, then set it back to TRUE. Authoritative only when every DC of the domain is in this state.'
+       Action    = 'sysvol-nonauthoritative-sync'
        Url       = 'https://learn.microsoft.com/troubleshoot/windows-server/group-policy/force-authoritative-non-authoritative-synchronization' }
     @{ Log = 'DFS Replication'; Id = 2213; Severity = 'Medium'
        Title     = 'DFS Replication stopped after an unclean shutdown and waits for a manual resume'

@@ -111,7 +111,8 @@
                         -RootCause $detail `
                         -Impact "Changes to Group Policy and scripts do not reach $name, or its own copy is not handed out yet." `
                         -Remediation @{
-                            Text      = "Read the newest errors in the DFS Replication event log of $name. For state 5 Microsoft's fix is a non-authoritative synchronisation of SYSVOL on this DC; authoritative only when every DC of the domain is in this state."
+                            Text      = "Read the newest errors in the DFS Replication event log of $name. For state 5 Microsoft's fix is a non-authoritative synchronisation of SYSVOL on this DC (action 'sysvol-nonauthoritative-sync'); authoritative only when every DC of the domain is in this state."
+                            ActionId  = $(if ($value -eq 5) { 'sysvol-nonauthoritative-sync' })
                             Reference = $syncDoc
                         }
                 }
