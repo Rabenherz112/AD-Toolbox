@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
-## [unreleased]
+## [v0.3.0-alpha] - 2027-01-01
 
 I have a replication joke, but not every DC will get it at the same time.
 
@@ -188,6 +188,7 @@ Going forward, development is mainly **implementing check and action modules**.
 - Optional run persistence and drift compare (`-SaveRun`, `-CompareTo`)
 - Risk-tier confirmation gate for write actions
 
-[unreleased]: https://github.com/Rabenherz112/AD-Toolbox/compare/v0.2.0-alpha...HEAD
+[unreleased]: https://github.com/Rabenherz112/AD-Toolbox/compare/v0.3.0-alpha...HEAD
+[v0.3.0-alpha]: https://github.com/Rabenherz112/AD-Toolbox/compare/v0.2.0-alpha...v0.3.0-alpha
 [v0.2.0-alpha]: https://github.com/Rabenherz112/AD-Toolbox/compare/v0.1.0-alpha...v0.2.0-alpha
 [v0.1.0-alpha]: https://github.com/Rabenherz112/AD-Toolbox/releases/tag/v0.1.0-alpha
